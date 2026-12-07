@@ -170,6 +170,9 @@ pub struct IptiviApp {
     /// Where the settings screen returns to.
     settings_return: ActiveView,
     settings_scroll: ScrollHandle,
+    /// Guide: the programme (id) whose full description is open in place of the list.
+    epg_desc_open: Option<i64>,
+    epg_desc_scroll: ScrollHandle,
     /// Id of the catalog (source) whose channels are on screen.
     active_catalog: Option<i64>,
     /// Name field of the add/edit form and the catalog being edited (None = adding a new one).
@@ -354,6 +357,8 @@ impl IptiviApp {
             last_resume_save: 0,
             settings_return: ActiveView::Player,
             settings_scroll: ScrollHandle::new(),
+            epg_desc_open: None,
+            epg_desc_scroll: ScrollHandle::new(),
             active_catalog,
             catalog_name_input: String::new(),
             editing_catalog: None,
@@ -529,8 +534,8 @@ impl IptiviApp {
         }
     }
 
-    fn sidebar_width_for_window(win_w: f32) -> f32 {
-        if win_w >= 1600.0 {
+    fn sidebar_width_for_window(win_w: f32, k: f32) -> f32 {
+        k * if win_w >= 1600.0 {
             470.0
         } else if win_w >= 1024.0 {
             420.0
@@ -552,6 +557,11 @@ impl IptiviApp {
         px(v * self.ui_k)
     }
 
+    /// Player bar height in logical px (whole pixels: the video window below/above it is cut to match).
+    fn bar_h(&self) -> f32 {
+        (BOTTOM_BAR_H * self.ui_k).round()
+    }
+
     fn epg_is_expanded(&self) -> bool {
         self.epg_expanded || self.last_win_w < 1000.0
     }
@@ -563,12 +573,12 @@ impl IptiviApp {
 
     /// Guide screen: the 16:9 video in the top-left corner of the right column (logical px).
     /// The programme card takes the rest of that row; it keeps at least 340 px.
-    fn epg_video_size(win_w: f32, win_h: f32, sidebar_w: f32) -> (f32, f32) {
+    fn epg_video_size(win_w: f32, win_h: f32, sidebar_w: f32, k: f32) -> (f32, f32) {
         let col_w = (win_w - sidebar_w).max(200.0);
-        let stage_h = (win_h - BOTTOM_BAR_H).max(200.0);
-        let mut h = (stage_h * 0.36).clamp(150.0, 420.0);
+        let stage_h = (win_h - (BOTTOM_BAR_H * k).round()).max(200.0);
+        let mut h = (stage_h * 0.36).clamp(150.0 * k, 420.0 * k);
         let mut w = h * 16.0 / 9.0;
-        let max_w = (col_w - 340.0).max(col_w * 0.5);
+        let max_w = (col_w - 340.0 * k).max(col_w * 0.5);
         if w > max_w {
             w = max_w;
             h = w * 9.0 / 16.0;
@@ -581,7 +591,7 @@ impl IptiviApp {
         if self.fullscreen || !self.sidebar_visible {
             0.0
         } else {
-            Self::sidebar_width_for_window(win_w)
+            Self::sidebar_width_for_window(win_w, self.ui_k)
         }
     }
 
@@ -605,15 +615,15 @@ impl IptiviApp {
         let sidebar_w = (sidebar_logical * scale) as i32;
         let (vw, vh) = if self.active_view == ActiveView::EpgGrid && !self.fullscreen {
             // Must match the box drawn in render() for the guide screen.
-            let (w, h) = Self::epg_video_size(win_w_logical, win_h_logical, sidebar_logical);
+            let (w, h) = Self::epg_video_size(win_w_logical, win_h_logical, sidebar_logical, self.ui_k);
             ((w * scale).max(1.0) as u32, (h * scale).max(1.0) as u32)
         } else {
-            let bottom_h = if self.fullscreen { 0 } else { (BOTTOM_BAR_H * scale) as i32 };
+            let bottom_h = if self.fullscreen { 0 } else { (self.bar_h() * scale) as i32 };
             ((win_w - sidebar_w).max(1) as u32, (win_h - bottom_h).max(1) as u32)
         };
         // In full screen the control bar is drawn over the picture while the controls are shown.
         let clip = if self.fullscreen && self.osd_visible {
-            (BOTTOM_BAR_H * scale) as u32
+            (self.bar_h() * scale) as u32
         } else {
             0
         };
@@ -1612,6 +1622,8 @@ impl IptiviApp {
                     self.close_phone_setup();
                 } else if self.active_view == ActiveView::Settings {
                     self.close_settings();
+                } else if self.active_view == ActiveView::EpgGrid && self.epg_desc_open.take().is_some() {
+                    // First Esc closes the full description, the second one the guide.
                 } else if self.active_view != ActiveView::Player {
                     self.epg_offset_hours = 0;
                     self.active_view = ActiveView::Player;
@@ -1718,7 +1730,7 @@ impl Render for IptiviApp {
 
         let win_w = f32::from(window.viewport_size().width);
         let win_h = f32::from(window.viewport_size().height);
-        let (epg_video_w, epg_video_h) = Self::epg_video_size(win_w, win_h, self.sidebar_px(win_w));
+        let (epg_video_w, epg_video_h) = Self::epg_video_size(win_w, win_h, self.sidebar_px(win_w), self.ui_k);
 
         div()
             .track_focus(&self.focus_handle)
@@ -1853,10 +1865,10 @@ fn channel_initials(name: &str) -> String {
 
 impl IptiviApp {
     fn render_sidebar(&self, win_w: f32, cx: &mut Context<Self>) -> impl IntoElement {
-        let sidebar_w = Self::sidebar_width_for_window(win_w);
+        let sidebar_w = Self::sidebar_width_for_window(win_w, self.ui_k);
         let compact_list = win_w < 1024.0;
-        // Wide enough for the word "Настройки" under its icon.
-        let rail_w = if win_w >= 900.0 { 88.0 } else if win_w >= 780.0 { 78.0 } else { 66.0 };
+        // Wide enough for the word "Настройки" under its icon (grows with the text).
+        let rail_w = self.ui_k * if win_w >= 900.0 { 88.0 } else if win_w >= 780.0 { 78.0 } else { 66.0 };
         let search_focused = self.focused_input == FocusedInput::Search;
         let search_text = self.field_display(&FocusedInput::Search, "Поиск канала...", false);
         let active_group_label = match &self.group_filter {
@@ -1924,7 +1936,7 @@ impl IptiviApp {
                     ))
                     .child(
                         div()
-                            .w(px(40.0))
+                            .w(self.u(40.0))
                             .h(px(1.0))
                             .my_1()
                             .bg(rgb(0x1F2735)),
@@ -2040,7 +2052,7 @@ impl IptiviApp {
                                     .child(
                                         svg()
                                             .data(icons::SEARCH)
-                                            .size(px(20.0))
+                                            .size(self.u(20.0))
                                             .text_color(rgb(0x64748B)),
                                     )
                                     .child(
@@ -2059,8 +2071,8 @@ impl IptiviApp {
                                     .when(!self.search_query.is_empty(), |d| {
                                         d.child(
                                             div()
-                                                .w(px(22.0))
-                                                .h(px(22.0))
+                                                .w(self.u(22.0))
+                                                .h(self.u(22.0))
                                                 .rounded_full()
                                                 .bg(rgb(0x1E293B))
                                                 .flex()
@@ -2080,7 +2092,7 @@ impl IptiviApp {
                                                 .child(
                                                     svg()
                                                         .data(icons::CLOSE)
-                                                        .size(px(12.0))
+                                                        .size(self.u(12.0))
                                                         .text_color(rgb(0x94A3B8)),
                                                 ),
                                         )
@@ -2113,8 +2125,8 @@ impl IptiviApp {
                                 )
                                 .child(
                                     div()
-                                        .w(px(24.0))
-                                        .h(px(24.0))
+                                        .w(self.u(24.0))
+                                        .h(self.u(24.0))
                                         .rounded_full()
                                         .flex()
                                         .items_center()
@@ -2133,7 +2145,7 @@ impl IptiviApp {
                                         .child(
                                             svg()
                                                 .data(icons::CLOSE)
-                                                .size(px(14.0))
+                                                .size(self.u(14.0))
                                                 .text_color(rgb(0xE2E8F0)),
                                         ),
                                 ),
@@ -2159,7 +2171,7 @@ impl IptiviApp {
                                 let g_select = gname.clone();
                                 let is_cur = self.group_filter == GroupFilter::Group(gname.clone());
                                 div()
-                                    .h(px(52.0))
+                                    .h(self.u(52.0))
                                     .px_3p5()
                                     .mb_1p5()
                                     .rounded_xl()
@@ -2212,7 +2224,7 @@ impl IptiviApp {
                     .child(
                         svg()
                             .data(icons::STAR_OUTLINE)
-                            .size(px(36.0))
+                            .size(self.u(36.0))
                             .text_color(rgb(0x64748B)),
                     )
                     .child(
@@ -2242,7 +2254,7 @@ impl IptiviApp {
                     .relative()
                     .flex_1()
                     .pl_3()
-                    .pr(px(if needs_scroll { 52.0 } else { 12.0 }))
+                    .pr(self.u(if needs_scroll { 52.0 } else { 12.0 }))
                     .pb_2()
                     .child(
                         uniform_list(
@@ -2272,12 +2284,14 @@ impl IptiviApp {
                                         };
                                         let badge_bg = channel_badge_color(&ch.name);
                                         let fill_w = (pct as f32 / 100.0).clamp(0.03, 1.0);
-                                        let logo_px = if compact_list { 44.0 } else { 48.0 };
+                                        let k = this.ui_k;
+                                        let logo_px = k * if compact_list { 44.0 } else { 48.0 };
+                                        let has_archive = ch.has_archive();
 
                                         // Same height for every row (uniform_list); the card is the row minus a gap.
                                         // One line for the name, one for the programme, a thin progress line.
                                         div()
-                                            .h(px(CHANNEL_ROW_H))
+                                            .h(px(CHANNEL_ROW_H * k))
                                             .pb_1p5()
                                             .child(
                                                 div()
@@ -2350,17 +2364,36 @@ impl IptiviApp {
                                                             // Long names end with "…"; the full name is in the guide and the player bar.
                                                             .child(
                                                                 div()
-                                                                    .overflow_hidden()
-                                                                    .whitespace_nowrap()
-                                                                    .text_ellipsis()
-                                                                    .text_lg()
-                                                                    .font_weight(gpui::FontWeight::BOLD)
-                                                                    .text_color(if is_sel {
-                                                                        rgb(0xFFFFFF)
-                                                                    } else {
-                                                                        rgb(0xF1F5F9)
-                                                                    })
-                                                                    .child(ch.name.clone()),
+                                                                    .flex()
+                                                                    .items_baseline()
+                                                                    .gap_2()
+                                                                    .child(
+                                                                        div()
+                                                                            .flex_1()
+                                                                            .min_w_0()
+                                                                            .overflow_hidden()
+                                                                            .whitespace_nowrap()
+                                                                            .text_ellipsis()
+                                                                            .text_lg()
+                                                                            .font_weight(gpui::FontWeight::BOLD)
+                                                                            .text_color(if is_sel {
+                                                                                rgb(0xFFFFFF)
+                                                                            } else {
+                                                                                rgb(0xF1F5F9)
+                                                                            })
+                                                                            .child(ch.name.clone()),
+                                                                    )
+                                                                    // Quiet mark: this channel keeps recordings to rewind.
+                                                                    .when(has_archive, |d| {
+                                                                        d.child(
+                                                                            div()
+                                                                                .flex_shrink_0()
+                                                                                .text_xs()
+                                                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                                                .text_color(rgb(0x6EE7B7))
+                                                                                .child("Архив"),
+                                                                        )
+                                                                    }),
                                                             )
                                                             .child(
                                                                 div()
@@ -2380,8 +2413,8 @@ impl IptiviApp {
                                                     .child(
                                                         div()
                                                             .flex_shrink_0()
-                                                            .w(px(44.0))
-                                                            .h(px(44.0))
+                                                            .w(px(44.0 * k))
+                                                            .h(px(44.0 * k))
                                                             .rounded_full()
                                                             .flex()
                                                             .items_center()
@@ -2402,7 +2435,7 @@ impl IptiviApp {
                                                                     } else {
                                                                         icons::STAR_OUTLINE
                                                                     })
-                                                                    .size(px(20.0))
+                                                                    .size(px(20.0 * k))
                                                                     .text_color(if ch.is_favorite {
                                                                         rgb(0xF59E0B)
                                                                     } else {
@@ -2415,10 +2448,10 @@ impl IptiviApp {
                                                         d.child(
                                                             div()
                                                                 .absolute()
-                                                                .bottom(px(5.0))
-                                                                .left(px(logo_px + 18.0))
-                                                                .right(px(54.0))
-                                                                .h(px(3.0))
+                                                                .bottom(px(5.0 * k))
+                                                                .left(px(logo_px + 18.0 * k))
+                                                                .right(px(54.0 * k))
+                                                                .h(px(3.0 * k))
                                                                 .rounded_full()
                                                                 .bg(rgb(0x0B0E14))
                                                                 .child(
@@ -2593,6 +2626,32 @@ impl IptiviApp {
             prog.description.clone()
         };
         let prog_restart = prog.clone();
+        // Description: as many whole lines as fit (at most 4); a longer text opens in place of the list.
+        let k = self.ui_k;
+        let win_w = self.last_win_w;
+        let sidebar_w = self.sidebar_px(win_w);
+        let (video_w, video_h) = Self::epg_video_size(win_w, self.last_win_h, sidebar_w, k);
+        let text_w = if expanded {
+            win_w - sidebar_w - 64.0 * k - 2.0
+        } else {
+            win_w - sidebar_w - video_w - 56.0 * k - 2.0
+        };
+        let has_buttons = can_restart || show_live;
+        let desc_lines = if expanded {
+            if self.last_win_h >= 700.0 { 4 } else { 2 }
+        } else {
+            let title_lines = est_lines(prog.title.chars().count(), 12.0 * k, text_w).min(2);
+            let used = 35.0 * k
+                + title_lines as f32 * 38.0 * k
+                + note.as_ref().map_or(0.0, |n| est_lines(n.chars().count(), 7.7 * k, text_w) as f32 * 23.0 * k + 6.0 * k)
+                + if has_buttons { 50.0 * k } else { 0.0 };
+            let inner_h = video_h - 56.0 * k - 2.0;
+            (((inner_h - used) / (26.0 * k)).floor().max(0.0) as usize).min(4)
+        };
+        let desc_more = !prog.description.is_empty()
+            && est_lines(prog.description.chars().count(), 8.8 * k, text_w) > desc_lines;
+        let prog_id = prog.id;
+        let desc_open = self.epg_desc_open == Some(prog_id);
         card.child(
             div()
                 .flex()
@@ -2610,7 +2669,27 @@ impl IptiviApp {
                         .text_base()
                         .text_color(rgb(CAPTION))
                         .child(format!("{} мин", ((p_end - p_start) / 60).max(1))),
-                ),
+                )
+                .when(desc_more || desc_open, |d| {
+                    d.child(div().flex_1()).child(
+                        div()
+                            .flex_shrink_0()
+                            .px_2()
+                            .py_1()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(0x1E293B)))
+                            .whitespace_nowrap()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(0x38BDF8))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                                this.toggle_epg_description(prog_id);
+                                cx.notify();
+                            }))
+                            .child(if desc_open { "Свернуть" } else { "Читать полностью ›" }),
+                    )
+                }),
         )
         .child(
             div()
@@ -2622,17 +2701,26 @@ impl IptiviApp {
                 .text_color(rgb(0xF8FAFC))
                 .child(prog.title.clone()),
         )
-        .child(
-            // The full description scrolls inside this box.
-            div()
-                .id("epg-description")
-                .when(!expanded, |d| d.flex_1().min_h_0())
-                .when(expanded, |d| d.max_h(px(52.0)))
-                .overflow_y_scroll()
-                .text_base()
-                .text_color(rgb(CAPTION))
-                .child(desc),
-        )
+        .when(desc_lines > 0, |d| {
+            d.child(
+                div()
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .line_clamp(desc_lines)
+                    .text_ellipsis()
+                    .text_base()
+                    .text_color(rgb(CAPTION))
+                    .when(desc_more, |d| {
+                        d.cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                            this.toggle_epg_description(prog_id);
+                            cx.notify();
+                        }))
+                    })
+                    .child(desc),
+            )
+        })
+        // Keeps the note and the buttons at the bottom of the card.
+        .when(!expanded, |d| d.child(div().flex_1().min_h_0()))
         .when_some(note, |d, n| {
             d.child(
                 div()
@@ -2685,6 +2773,76 @@ impl IptiviApp {
         .into_any_element()
     }
 
+    /// Open / close the full description of a programme (it replaces the guide list).
+    fn toggle_epg_description(&mut self, prog_id: i64) {
+        if self.epg_desc_open == Some(prog_id) {
+            self.epg_desc_open = None;
+        } else {
+            self.epg_desc_open = Some(prog_id);
+            self.epg_desc_scroll.set_offset(gpui::Point::default());
+        }
+    }
+
+    /// Full description of the inspected programme, in place of the guide list; buttons scroll it.
+    fn render_epg_description_sheet(&self, prog: &EpgProgram, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let prog_id = prog.id;
+        div()
+            .flex_1()
+            .min_h_0()
+            .p_4()
+            .rounded_xl()
+            .bg(rgb(0x111620))
+            .border_1()
+            .border_color(rgb(0x1F2735))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .line_clamp(2)
+                            .text_xl()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(prog.title.clone()),
+                    )
+                    .child(self.strip_btn(
+                        "Свернуть описание",
+                        Some(icons::CLOSE),
+                        true,
+                        cx.listener(move |this, _, _, cx| {
+                            this.toggle_epg_description(prog_id);
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .pr(self.u(52.0))
+                    .child(
+                        div()
+                            .id("epg-description-full")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.epg_desc_scroll)
+                            .text_lg()
+                            .text_color(rgb(0xE2E8F0))
+                            .child(prog.description.clone()),
+                    )
+                    .child(self.scroll_controls(&self.epg_desc_scroll, cx)),
+            )
+            .into_any_element()
+    }
+
     /// 44 px high button of the guide (days, close, card actions); `active` = blue main action.
     fn strip_btn(
         &self,
@@ -2694,7 +2852,7 @@ impl IptiviApp {
         handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
         div()
-            .h(px(44.0))
+            .h(self.u(44.0))
             .flex_shrink_0()
             .px_3()
             .rounded_lg()
@@ -2712,7 +2870,7 @@ impl IptiviApp {
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, handler)
             .when_some(icon_data, |d, i| {
-                d.child(svg().data(i).size(px(18.0)).text_color(if active { rgb(0xFFFFFF) } else { rgb(0xCBD5E1) }))
+                d.child(svg().data(i).size(self.u(18.0)).text_color(if active { rgb(0xFFFFFF) } else { rgb(0xCBD5E1) }))
             })
             .child(SharedString::from(label))
     }
@@ -2804,6 +2962,7 @@ impl IptiviApp {
                         false,
                         cx.listener(|this, _, _, cx| {
                             this.epg_offset_hours = 0;
+                            this.epg_desc_open = None;
                             this.active_view = ActiveView::Player;
                             cx.notify();
                         }),
@@ -2811,7 +2970,9 @@ impl IptiviApp {
             )
             // Without the video the card sits above the list.
             .when(expanded, |d| d.child(div().flex_shrink_0().flex().child(self.render_epg_card(Some(ch), cx))))
-            .child(if self.channel_epg.is_empty() {
+            .child(if let Some(p) = inspector_prog.as_ref().filter(|p| self.epg_desc_open == Some(p.id)) {
+                self.render_epg_description_sheet(p, cx)
+            } else if self.channel_epg.is_empty() {
                 div()
                     .flex_1()
                     .flex()
@@ -2830,7 +2991,7 @@ impl IptiviApp {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .pr(px(52.0))
+                    .pr(self.u(52.0))
                     .child(
                         uniform_list(
                             "channel-epg-scroll",
@@ -2869,7 +3030,7 @@ impl IptiviApp {
                                         };
 
                                         div()
-                                            .h(px(if this.epg_tall_rows() { 76.0 } else { 58.0 }))
+                                            .h(this.u(if this.epg_tall_rows() { 76.0 } else { 58.0 }))
                                             .pb_1p5()
                                             .child(
                                                 div()
@@ -2922,7 +3083,7 @@ impl IptiviApp {
                                                     )
                                                     .child(
                                                         div()
-                                                            .w(px(150.0))
+                                                            .w(this.u(150.0))
                                                             .flex_shrink_0()
                                                             .flex()
                                                             .flex_col()
@@ -2967,7 +3128,7 @@ impl IptiviApp {
                                                             .when(is_live, |d| {
                                                                 d.child(
                                                                     div()
-                                                                        .h(px(4.0))
+                                                                        .h(this.u(4.0))
                                                                         .w_full()
                                                                         .rounded_full()
                                                                         .bg(rgb(0x0B0E14))
@@ -3586,17 +3747,19 @@ impl IptiviApp {
         // Fixed geometry so cursor X maps 1:1 to timeline & floating tooltip
         // Left: px_4 (16) + badge (92) + gap_2 (8) + left_time (72) + gap_2 (8) = 196
         // Right: gap_2 (8) + right_time (122) + px_4 (16) = 146
-        let bar_left_x = 196.0f32;
-        let scrubber_bar_w = (win_w - bar_left_x - 146.0).max(1.0);
+        // (all of it times the UI scale: rem paddings and u() sizes grow together)
+        let k = self.ui_k;
+        let bar_left_x = 196.0 * k;
+        let scrubber_bar_w = (win_w - bar_left_x - 146.0 * k).max(1.0);
         let hover_tooltip = self.hover_scrubber_frac.zip(hover_label).map(|(hf, lbl)| {
-            let raw_x = bar_left_x + hf * scrubber_bar_w - 58.0;
-            let clamped_x = raw_x.clamp(12.0, (win_w - 150.0).max(12.0));
+            let raw_x = bar_left_x + hf * scrubber_bar_w - 58.0 * k;
+            let clamped_x = raw_x.clamp(12.0, (win_w - 150.0 * k).max(12.0));
             (hf, clamped_x, lbl)
         });
 
         div()
             .relative()
-            .h(px(BOTTOM_BAR_H))
+            .h(px(self.bar_h()))
             .w_full()
             .bg(rgb(0x111620))
             .border_t_1()
@@ -3606,7 +3769,7 @@ impl IptiviApp {
             .child(
                 // Clear unified timeline row: mode badge + start time + bar + end/buffer time
                 div()
-                    .h(px(30.0))
+                    .h(self.u(30.0))
                     .w_full()
                     .px_4()
                     .flex()
@@ -3614,8 +3777,8 @@ impl IptiviApp {
                     .gap_2()
                     .child(
                         div()
-                            .w(px(92.0))
-                            .h(px(22.0))
+                            .w(self.u(92.0))
+                            .h(self.u(22.0))
                             .rounded_full()
                             .bg(mode_pill_bg)
                             .flex()
@@ -3628,7 +3791,7 @@ impl IptiviApp {
                     )
                     .child(
                         div()
-                            .w(px(72.0))
+                            .w(self.u(72.0))
                             .text_sm()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(0xE2E8F0))
@@ -3639,7 +3802,7 @@ impl IptiviApp {
                             .id("scrubber-bar")
                             .relative()
                             .flex_1()
-                            .h(px(22.0))
+                            .h(self.u(22.0))
                             .flex()
                             .items_center()
                             .when(
@@ -3695,7 +3858,7 @@ impl IptiviApp {
                             .child(
                                 div()
                                     .relative()
-                                    .h(px(8.0))
+                                    .h(self.u(8.0))
                                     .w_full()
                                     .rounded_full()
                                     .bg(rgb(0x1E293B))
@@ -3734,11 +3897,11 @@ impl IptiviApp {
                                 // Seek/playback thumb right on the shared timeline
                                 div()
                                     .absolute()
-                                    .top(px(4.0))
+                                    .top(self.u(4.0))
                                     .left(relative(scrubber_frac.clamp(0.0, 0.99)))
                                     .ml(px(-7.0))
-                                    .w(px(14.0))
-                                    .h(px(14.0))
+                                    .w(self.u(14.0))
+                                    .h(self.u(14.0))
                                     .rounded_full()
                                     .bg(rgb(0xF8FAFC))
                                     .border_2()
@@ -3754,10 +3917,10 @@ impl IptiviApp {
                                 d.child(
                                     div()
                                         .absolute()
-                                        .top(px(3.0))
+                                        .top(self.u(3.0))
                                         .left(relative(hf))
-                                        .w(px(2.0))
-                                        .h(px(16.0))
+                                        .w(self.u(2.0))
+                                        .h(self.u(16.0))
                                         .rounded_full()
                                         .bg(rgb(0xF8FAFC)),
                                 )
@@ -3765,7 +3928,7 @@ impl IptiviApp {
                     )
                     .child(
                         div()
-                            .w(px(122.0))
+                            .w(self.u(122.0))
                             .flex()
                             .justify_end()
                             .whitespace_nowrap()
@@ -3878,8 +4041,8 @@ impl IptiviApp {
                                     })
                                     .child(
                                         div()
-                                            .w(px(54.0))
-                                            .h(px(54.0))
+                                            .w(self.u(54.0))
+                                            .h(self.u(54.0))
                                             .rounded_full()
                                             .bg(if self.paused {
                                                 rgb(0xF59E0B)
@@ -3905,7 +4068,7 @@ impl IptiviApp {
                                                     } else {
                                                         icons::PAUSE
                                                     })
-                                                    .size(px(22.0))
+                                                    .size(self.u(22.0))
                                                     .text_color(rgb(0xFFFFFF)),
                                             ),
                                     )
@@ -3925,7 +4088,7 @@ impl IptiviApp {
                             .child(
                                 // Volume: click = sound off / on
                                 div()
-                                    .h(px(46.0))
+                                    .h(self.u(46.0))
                                     .px_3()
                                     .rounded_full()
                                     .bg(if self.muted { rgb(0x7F1D1D) } else { rgb(0x161E2E) })
@@ -3946,7 +4109,7 @@ impl IptiviApp {
                                     .child(
                                         svg()
                                             .data(if self.muted { icons::VOL_MUTE } else { icons::VOL_HIGH })
-                                            .size(px(18.0))
+                                            .size(self.u(18.0))
                                             .text_color(if self.muted { rgb(0xFCA5A5) } else { rgb(0x38BDF8) }),
                                     )
                                     .child(
@@ -3961,9 +4124,9 @@ impl IptiviApp {
                                 let fav = selected.map(|c| c.is_favorite).unwrap_or(false);
                                 d.child(
                                     div()
-                                        .h(px(46.0))
-                                        .min_w(px(46.0))
-                                        .px(px(12.0))
+                                        .h(self.u(46.0))
+                                        .min_w(self.u(46.0))
+                                        .px(self.u(12.0))
                                         .rounded_full()
                                         .flex()
                                         .items_center()
@@ -3985,7 +4148,7 @@ impl IptiviApp {
                                         .child(
                                             svg()
                                                 .data(if fav { icons::STAR_FULL } else { icons::STAR_OUTLINE })
-                                                .size(px(22.0))
+                                                .size(self.u(22.0))
                                                 .text_color(if fav { rgb(0xFBBF24) } else { rgb(0xCBD5E1) }),
                                         )
                                         .when(win_w >= 1200.0, |d| {
@@ -4002,8 +4165,8 @@ impl IptiviApp {
                             .child(
                                 // Guide button (only the icon in a narrow window)
                                 div()
-                                    .h(px(46.0))
-                                    .px(if compact { px(12.0) } else { px(16.0) })
+                                    .h(self.u(46.0))
+                                    .px(if compact { self.u(12.0) } else { self.u(16.0) })
                                     .rounded_full()
                                     .bg(if self.active_view == ActiveView::EpgGrid {
                                         rgb(0x2563EB)
@@ -4037,7 +4200,7 @@ impl IptiviApp {
                                     .child(
                                         svg()
                                             .data(icons::GUIDE)
-                                            .size(px(18.0))
+                                            .size(self.u(18.0))
                                             .text_color(rgb(0xE2E8F0)),
                                     )
                                     .when(!compact, |d| {
@@ -4066,7 +4229,7 @@ impl IptiviApp {
                 d.child(
                     div()
                         .absolute()
-                        .top(px(30.0))
+                        .top(self.u(30.0))
                         .left(px(tip_x))
                         .px_2p5()
                         .py_1()
@@ -4092,7 +4255,7 @@ impl IptiviApp {
         handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
         div()
-            .h(px(46.0))
+            .h(self.u(46.0))
             .px_4()
             .rounded_full()
             .flex()
@@ -4117,8 +4280,8 @@ impl IptiviApp {
         handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
         div()
-            .h(px(46.0))
-            .min_w(px(46.0))
+            .h(self.u(46.0))
+            .min_w(self.u(46.0))
             .px_3()
             .rounded_full()
             .flex()
@@ -4129,7 +4292,7 @@ impl IptiviApp {
             .hover(|s| s.bg(rgb(0x273244)))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, handler)
-            .child(svg().data(icon_data).size(px(18.0)).text_color(if dim { rgb(0x64748B) } else { rgb(0xCBD5E1) }))
+            .child(svg().data(icon_data).size(self.u(18.0)).text_color(if dim { rgb(0x64748B) } else { rgb(0xCBD5E1) }))
             .when(!label.is_empty(), |d| {
                 d.child(
                     div()
@@ -4150,8 +4313,8 @@ impl IptiviApp {
         handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
         div()
-            .w(px(size_px))
-            .h(px(size_px))
+            .w(self.u(size_px))
+            .h(self.u(size_px))
             .rounded_full()
             .flex()
             .items_center()
@@ -4163,7 +4326,7 @@ impl IptiviApp {
             .child(
                 svg()
                     .data(icon_data)
-                    .size(px(icon_px))
+                    .size(self.u(icon_px))
                     .text_color(if active { rgb(0xFFFFFF) } else { rgb(0xCBD5E1) }),
             )
     }
@@ -4177,7 +4340,7 @@ impl IptiviApp {
     ) -> impl IntoElement {
         div()
             .w_full()
-            .py(px(if self.last_win_h < 640.0 { 4.0 } else { 10.0 }))
+            .py(self.u(if self.last_win_h < 640.0 { 4.0 } else { 10.0 }))
             .rounded_xl()
             .flex()
             .flex_col()
@@ -4193,7 +4356,7 @@ impl IptiviApp {
             .child(
                 svg()
                     .data(icon_data)
-                    .size(px(20.0))
+                    .size(self.u(20.0))
                     .text_color(if active { rgb(0x38BDF8) } else { rgb(0x64748B) }),
             )
             .child(
@@ -4228,6 +4391,16 @@ impl IptiviApp {
             .on_mouse_down(MouseButton::Left, handler)
             .child(SharedString::from(label))
     }
+}
+
+/// Rough number of wrapped lines for `chars` letters of about `char_px` width in a `width` px box
+/// (a little extra for words that do not fit at a line end).
+fn est_lines(chars: usize, char_px: f32, width: f32) -> usize {
+    if chars == 0 {
+        return 0;
+    }
+    let per_line = (width.max(1.0) / char_px.max(1.0) * 0.9).floor().max(1.0) as usize;
+    chars.div_ceil(per_line)
 }
 
 fn format_signed_delta(delta_secs: i64) -> String {
@@ -4353,6 +4526,15 @@ mod app_tests {
                 buffer_forward: b.buffer_forward,
             }
         }
+    }
+
+    #[test]
+    fn line_estimate_grows_with_text() {
+        assert_eq!(est_lines(0, 9.0, 400.0), 0);
+        assert_eq!(est_lines(10, 9.0, 400.0), 1);
+        // 400 px / 9 px * 0.9 = 40 letters a line.
+        assert_eq!(est_lines(41, 9.0, 400.0), 2);
+        assert_eq!(est_lines(200, 9.0, 400.0), 5);
     }
 
     #[test]
