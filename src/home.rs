@@ -176,9 +176,21 @@ pub fn facts(
     out
 }
 
-/// "Вы остановились на 23-й минуте" for the "continue watching" tile.
-pub fn resume_sentence(pos_secs: i64) -> String {
-    format!("Вы остановились на {}-й минуте", pos_secs.max(0) / 60 + 1)
+/// "Осталось 38 мин", "Осталось 1 ч 5 мин" for the big "continue" tile.
+pub fn left_words(secs: i64) -> String {
+    let mins = (secs.max(0) + 59) / 60;
+    match (mins / 60, mins % 60) {
+        (0, 0) => "Почти закончилась".to_string(),
+        (0, m) => format!("Осталось {m} мин"),
+        (h, 0) => format!("Осталось {h} ч"),
+        (h, m) => format!("Осталось {h} ч {m} мин"),
+    }
+}
+
+/// "1 раз", "3 раза", "12 раз".
+pub fn times_words(n: usize) -> String {
+    let n = n as i64;
+    format!("{n} {}", plural(n, "раз", "раза", "раз"))
 }
 
 /// Tile grid of the home screen: (columns, tile width) for a window width. Tiles are 260-340 px
@@ -198,37 +210,90 @@ pub fn grid_layout(win_w: f32) -> (usize, f32) {
     (cols, tile(cols).min(340.0))
 }
 
-/// Moves the focus over sections of tiles laid out as grids of `cols` columns.
-/// Left/right walk along the tiles, up/down walk by rows; at the edge of a section the focus
-/// goes to the neighbouring non-empty section; at the very edge it stays.
-pub fn move_focus(sections: &[usize], cols: usize, focus: (usize, usize), key: &str) -> (usize, usize) {
+/// Kind of a home shelf: every kind has its own tile shape (tvOS: the shape tells the section).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shelf {
+    Resume,
+    Favorites,
+    Typical,
+    Frequent,
+    New,
+    Facts,
+}
+
+/// Tiles of a shelf: (tiles per line, tile width, tile height) for a grid of `cols` columns of
+/// `tile_w`. Every shape fills the same row width as the plain grid.
+pub fn shelf_layout(kind: Shelf, cols: usize, tile_w: f32) -> (usize, f32, f32) {
     let cols = cols.max(1);
-    let Some(last) = sections.iter().rposition(|&n| n > 0) else {
+    let row_w = cols as f32 * tile_w + (cols - 1) as f32 * GRID_GAP;
+    let fill = |n: usize| (row_w - (n - 1) as f32 * GRID_GAP) / n as f32;
+    let double = 2.0 * tile_w + GRID_GAP;
+    match kind {
+        // a wide "poster", about two plain tiles
+        Shelf::Resume => {
+            let n = (cols / 2).max(1);
+            (n, fill(n).min(double), 200.0)
+        }
+        Shelf::Favorites | Shelf::New => (cols, tile_w, 200.0),
+        // wider and lower than a plain tile
+        Shelf::Typical => {
+            let n = (cols * 2 / 3).max(1);
+            (n, fill(n), 170.0)
+        }
+        // small squares, about 200 px
+        Shelf::Frequent => {
+            let n = (((row_w + GRID_GAP) / (200.0 + GRID_GAP)).floor() as usize).max(cols);
+            let w = fill(n);
+            (n, w, w.max(200.0))
+        }
+        Shelf::Facts => (1, row_w.min(double), 170.0),
+    }
+}
+
+/// Where a click on the scroll arrows moves the content: to the top of the farthest shelf that
+/// starts within one screen, so a shelf is never cut through its title; a shelf taller than the
+/// screen is scrolled by one screen. `tops` are shelf tops inside the content, top to bottom.
+pub fn snap_scroll(tops: &[f32], off: f32, page: f32, max: f32, down: bool) -> f32 {
+    let near = tops.iter().copied();
+    let target = if down {
+        near.filter(|&t| t > off + 4.0 && t <= off + page).reduce(f32::max).unwrap_or(off + page)
+    } else {
+        near.filter(|&t| t < off - 4.0 && t >= off - page).reduce(f32::min).unwrap_or(off - page)
+    };
+    target.clamp(0.0, max.max(0.0))
+}
+
+/// Moves the focus over sections of tiles; each section is `(tiles, columns)` because shelves
+/// have tiles of different shapes. Left/right walk along the tiles, up/down walk by rows; at the
+/// edge of a section the focus goes to the neighbouring non-empty section; at the very edge it stays.
+pub fn move_focus(sections: &[(usize, usize)], focus: (usize, usize), key: &str) -> (usize, usize) {
+    let Some(last) = sections.iter().rposition(|&(n, _)| n > 0) else {
         return (0, 0);
     };
     let s = focus.0.min(last);
-    let len = sections[s];
+    let (len, cols) = sections[s];
+    let cols = cols.max(1);
     if len == 0 {
-        return (sections.iter().position(|&n| n > 0).unwrap_or(0), 0);
+        return (sections.iter().position(|&(n, _)| n > 0).unwrap_or(0), 0);
     }
     let i = focus.1.min(len - 1);
-    let prev = || (0..s).rev().find(|&k| sections[k] > 0);
-    let next = || (s + 1..sections.len()).find(|&k| sections[k] > 0);
+    let prev = || (0..s).rev().find(|&k| sections[k].0 > 0);
+    let next = || (s + 1..sections.len()).find(|&k| sections[k].0 > 0);
     let col = i % cols;
     match key {
         "left" if i > 0 => (s, i - 1),
-        "left" => prev().map_or((s, i), |p| (p, sections[p] - 1)),
+        "left" => prev().map_or((s, i), |p| (p, sections[p].0 - 1)),
         "right" if i + 1 < len => (s, i + 1),
         "right" => next().map_or((s, i), |n| (n, 0)),
         "up" if i >= cols => (s, i - cols),
         "up" => prev().map_or((s, i), |p| {
-            let n = sections[p];
-            (p, ((n - 1) / cols * cols + col).min(n - 1))
+            let (n, c) = (sections[p].0, sections[p].1.max(1));
+            (p, ((n - 1) / c * c + col.min(c - 1)).min(n - 1))
         }),
         "down" if i + cols < len => (s, i + cols),
         // the last row is shorter than the column: go to its last tile
         "down" if i / cols < (len - 1) / cols => (s, len - 1),
-        "down" => next().map_or((s, i), |n| (n, col.min(sections[n] - 1))),
+        "down" => next().map_or((s, i), |n| (n, col.min(sections[n].0 - 1))),
         _ => (s, i),
     }
 }
@@ -287,7 +352,14 @@ mod tests {
         assert_eq!(duration_words(3600), "1 час");
         assert_eq!(duration_words(3600 + 5 * 60), "1 час 5 минут");
         assert_eq!(duration_words(2 * 3600 + 60), "2 часа 1 минуту");
-        assert_eq!(resume_sentence(22 * 60 + 10), "Вы остановились на 23-й минуте");
+        assert_eq!(left_words(38 * 60), "Осталось 38 мин");
+        assert_eq!(left_words(65 * 60), "Осталось 1 ч 5 мин");
+        assert_eq!(left_words(10), "Осталось 1 мин");
+        assert_eq!(left_words(0), "Почти закончилась");
+        assert_eq!(times_words(1), "1 раз");
+        assert_eq!(times_words(3), "3 раза");
+        assert_eq!(times_words(12), "12 раз");
+        assert_eq!(times_words(22), "22 раза");
     }
 
     #[test]
@@ -327,35 +399,75 @@ mod tests {
     }
 
     #[test]
+    fn shelves_fill_the_same_width() {
+        for w in [960.0f32, 1280.0, 1920.0] {
+            let (cols, t) = grid_layout(w);
+            let row_w = cols as f32 * t + (cols - 1) as f32 * GRID_GAP;
+            for k in [Shelf::Resume, Shelf::Favorites, Shelf::Typical, Shelf::Frequent, Shelf::New, Shelf::Facts] {
+                let (n, tw, th) = shelf_layout(k, cols, t);
+                assert!(n >= 1 && th > 0.0);
+                assert!(n as f32 * tw + (n - 1) as f32 * GRID_GAP <= row_w + 0.01, "{w} {k:?}");
+            }
+            // the poster is wider than a plain tile, the squares are smaller and more per line
+            assert!(shelf_layout(Shelf::Resume, cols, t).1 > t * 1.5);
+            let (fn_, fw, fh) = shelf_layout(Shelf::Frequent, cols, t);
+            assert!(fn_ > cols && fw < t && fh >= fw);
+            assert!(shelf_layout(Shelf::Typical, cols, t).1 > t);
+        }
+    }
+
+    #[test]
+    fn scroll_snaps_to_shelf_tops() {
+        let tops = [0.0, 300.0, 900.0, 1400.0];
+        assert_eq!(snap_scroll(&tops, 0.0, 600.0, 2000.0, true), 300.0);
+        assert_eq!(snap_scroll(&tops, 300.0, 600.0, 2000.0, true), 900.0);
+        // shelf taller than the screen: one screen down
+        assert_eq!(snap_scroll(&[0.0, 2000.0], 0.0, 600.0, 3000.0, true), 600.0);
+        assert_eq!(snap_scroll(&tops, 900.0, 600.0, 2000.0, false), 300.0);
+        assert_eq!(snap_scroll(&tops, 300.0, 600.0, 2000.0, false), 0.0);
+        assert_eq!(snap_scroll(&tops, 1400.0, 600.0, 1000.0, true), 1000.0); // never past the end
+    }
+
+    #[test]
     fn focus_moves_in_sections() {
-        let s = [5, 0, 2, 7];
+        let s = [(5, 3), (0, 3), (2, 3), (7, 3)];
         // 3 columns: section 0 has rows [0 1 2] [3 4]
-        assert_eq!(move_focus(&s, 3, (0, 0), "left"), (0, 0));
-        assert_eq!(move_focus(&s, 3, (0, 1), "right"), (0, 2));
-        assert_eq!(move_focus(&s, 3, (0, 4), "right"), (2, 0)); // empty section skipped
-        assert_eq!(move_focus(&s, 3, (2, 0), "left"), (0, 4));
-        assert_eq!(move_focus(&s, 3, (0, 0), "down"), (0, 3));
-        assert_eq!(move_focus(&s, 3, (0, 2), "down"), (0, 4)); // short last row
-        assert_eq!(move_focus(&s, 3, (0, 4), "down"), (2, 1)); // same column in next section
-        assert_eq!(move_focus(&s, 3, (0, 3), "down"), (2, 0));
-        assert_eq!(move_focus(&s, 3, (2, 1), "up"), (0, 4));
-        assert_eq!(move_focus(&s, 3, (3, 4), "up"), (3, 1));
-        assert_eq!(move_focus(&s, 3, (3, 1), "up"), (2, 1));
-        assert_eq!(move_focus(&s, 3, (3, 6), "down"), (3, 6)); // bottom edge
-        assert_eq!(move_focus(&s, 3, (0, 1), "up"), (0, 1)); // top edge
+        assert_eq!(move_focus(&s, (0, 0), "left"), (0, 0));
+        assert_eq!(move_focus(&s, (0, 1), "right"), (0, 2));
+        assert_eq!(move_focus(&s, (0, 4), "right"), (2, 0)); // empty section skipped
+        assert_eq!(move_focus(&s, (2, 0), "left"), (0, 4));
+        assert_eq!(move_focus(&s, (0, 0), "down"), (0, 3));
+        assert_eq!(move_focus(&s, (0, 2), "down"), (0, 4)); // short last row
+        assert_eq!(move_focus(&s, (0, 4), "down"), (2, 1)); // same column in next section
+        assert_eq!(move_focus(&s, (0, 3), "down"), (2, 0));
+        assert_eq!(move_focus(&s, (2, 1), "up"), (0, 4));
+        assert_eq!(move_focus(&s, (3, 4), "up"), (3, 1));
+        assert_eq!(move_focus(&s, (3, 1), "up"), (2, 1));
+        assert_eq!(move_focus(&s, (3, 6), "down"), (3, 6)); // bottom edge
+        assert_eq!(move_focus(&s, (0, 1), "up"), (0, 1)); // top edge
+    }
+
+    #[test]
+    fn focus_crosses_shelves_of_different_shapes() {
+        // a poster shelf (1 per line), then 5 squares per line
+        let s = [(2, 1), (8, 5)];
+        assert_eq!(move_focus(&s, (0, 0), "down"), (0, 1));
+        assert_eq!(move_focus(&s, (0, 1), "down"), (1, 0));
+        assert_eq!(move_focus(&s, (1, 4), "up"), (0, 1)); // column clamped to the poster
+        assert_eq!(move_focus(&s, (1, 6), "up"), (1, 1));
     }
 
     #[test]
     fn focus_single_column_and_empty() {
-        let s = [2, 3];
-        assert_eq!(move_focus(&s, 1, (0, 0), "down"), (0, 1));
-        assert_eq!(move_focus(&s, 1, (0, 1), "down"), (1, 0));
-        assert_eq!(move_focus(&s, 1, (1, 0), "up"), (0, 1));
-        assert_eq!(move_focus(&s, 1, (1, 2), "right"), (1, 2));
-        assert_eq!(move_focus(&s, 0, (0, 0), "down"), (0, 1)); // zero columns treated as one
-        assert_eq!(move_focus(&[], 3, (4, 4), "down"), (0, 0));
-        assert_eq!(move_focus(&[0, 0], 3, (1, 1), "left"), (0, 0));
-        assert_eq!(move_focus(&[0, 4], 3, (0, 0), "right"), (1, 0)); // focus on empty section
-        assert_eq!(move_focus(&[3], 3, (9, 9), "left"), (0, 1)); // out of range is clamped
+        let s = [(2, 1), (3, 1)];
+        assert_eq!(move_focus(&s, (0, 0), "down"), (0, 1));
+        assert_eq!(move_focus(&s, (0, 1), "down"), (1, 0));
+        assert_eq!(move_focus(&s, (1, 0), "up"), (0, 1));
+        assert_eq!(move_focus(&s, (1, 2), "right"), (1, 2));
+        assert_eq!(move_focus(&[(2, 0), (3, 0)], (0, 0), "down"), (0, 1)); // zero columns treated as one
+        assert_eq!(move_focus(&[], (4, 4), "down"), (0, 0));
+        assert_eq!(move_focus(&[(0, 3), (0, 3)], (1, 1), "left"), (0, 0));
+        assert_eq!(move_focus(&[(0, 3), (4, 3)], (0, 0), "right"), (1, 0)); // focus on empty section
+        assert_eq!(move_focus(&[(3, 3)], (9, 9), "left"), (0, 1)); // out of range is clamped
     }
 }
