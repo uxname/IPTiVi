@@ -18,7 +18,18 @@ pub(super) struct ArchiveReady {
     ch_url: String,
     prog: EpgProgram,
     start_ts: i64,
+    /// Time of the first segment of the chosen address (the stream's position 0), when known.
+    first_ts: Option<i64>,
     result: Result<String, String>,
+}
+
+/// Where a relative rewind starts from. A rewind that is still being opened counts (so quick
+/// presses add up: back, forward, back...), otherwise the moment on screen, otherwise "now".
+pub(super) fn seek_base(pending: Option<(i64, i64)>, now: i64, on_screen: Option<i64>) -> i64 {
+    match pending {
+        Some((target, asked)) if now - asked <= 15 => target,
+        _ => on_screen.unwrap_or(now),
+    }
 }
 
 /// When there is no guide the archive still works: time is cut into 30-minute slots.
@@ -118,6 +129,7 @@ impl IptiviApp {
     pub(super) fn cancel_archive_search(&mut self) {
         self.archive_gen.fetch_add(1, AtomicOrdering::SeqCst);
         self.archive_pending = false;
+        self.archive_target = None;
         if let Ok(mut g) = self.archive_ready.lock() {
             *g = None;
         }
@@ -143,7 +155,11 @@ impl IptiviApp {
         let start_ts = want;
         self.selected_channel_id = Some(ch.id);
         self.archive_pending = true;
-        self.show_hint("Открываем запись…");
+        self.archive_target = Some((want, now));
+        let clock = DateTime::from_timestamp(want, 0)
+            .map(|d| d.with_timezone(&Local).format("%H:%M:%S").to_string())
+            .unwrap_or_default();
+        self.show_hint(&format!("Перематываем на {clock}…"));
         let generation = self.archive_gen.fetch_add(1, AtomicOrdering::SeqCst) + 1;
         let (gen_now, slot) = (Arc::clone(&self.archive_gen), Arc::clone(&self.archive_ready));
         let (ch_url, prog) = (ch.url.clone(), prog.clone());
@@ -161,14 +177,16 @@ impl IptiviApp {
                     (u, ts)
                 })
                 .collect();
-            let result = match choose_candidate(&probed, start_ts) {
+            let chosen = choose_candidate(&probed, start_ts);
+            let first_ts = chosen.and_then(|i| probed[i].1);
+            let result = match chosen {
                 Some(i) => Ok(probed[i].0.clone()),
                 None => Err("Провайдер не отдаёт запись на это время".to_string()),
             };
             // A newer request replaces this one.
             if gen_now.load(AtomicOrdering::SeqCst) == generation {
                 if let Ok(mut g) = slot.lock() {
-                    *g = Some(ArchiveReady { ch_url, prog, start_ts, result });
+                    *g = Some(ArchiveReady { ch_url, prog, start_ts, first_ts, result });
                 }
             }
         });
@@ -181,6 +199,7 @@ impl IptiviApp {
             return false;
         };
         self.archive_pending = false;
+        self.archive_target = None;
         match ready.result {
             Ok(url) => {
                 // The answer of a search for a channel that is no longer open must not start.
@@ -203,8 +222,11 @@ impl IptiviApp {
                 self.hint = None;
                 self.seek_check = None;
                 self.last_buffering = false;
-                self.note_archive(&ch, &ready.prog, ready.start_ts);
-                self.last_archive_wall = ready.start_ts;
+                // Position 0 of the stream is the first segment, which the server may start a few
+                // seconds after the moment asked for; the clock must follow the real start.
+                let stream_start = ready.first_ts.unwrap_or(ready.start_ts);
+                self.note_archive(&ch, &ready.prog, stream_start);
+                self.last_archive_wall = stream_start;
                 if self.watch_started.is_none() {
                     self.watch_started = Some(home_view::WatchSession::new(&ch.url, Self::now_ts()));
                 }
@@ -222,16 +244,15 @@ impl IptiviApp {
         let Some(ch) = self.selected_channel() else {
             return;
         };
+        let now = Self::now_ts();
         if self.is_playing_archive {
-            let base = self.archive_wall_pos().unwrap_or(self.last_archive_wall);
+            let on_screen = self.archive_wall_pos().or(Some(self.last_archive_wall));
+            let base = seek_base(self.archive_target, now, on_screen);
             self.seek_to_wall(&ch, base - secs);
         } else if ch.has_archive() {
             // Paused live TV: rewind from the moment of the pause, not from "now".
-            let base = if self.paused {
-                self.paused_at_wall.unwrap_or_else(Self::now_ts)
-            } else {
-                Self::now_ts()
-            };
+            let on_screen = if self.paused { self.paused_at_wall } else { None };
+            let base = seek_base(self.archive_target, now, on_screen);
             self.seek_to_wall(&ch, base - secs);
         } else {
             self.seek_in_buffer(-(secs as f64), true);
@@ -244,7 +265,8 @@ impl IptiviApp {
             return;
         };
         if self.is_playing_archive {
-            let base = self.archive_wall_pos().unwrap_or(self.last_archive_wall);
+            let on_screen = self.archive_wall_pos().or(Some(self.last_archive_wall));
+            let base = seek_base(self.archive_target, Self::now_ts(), on_screen);
             self.seek_to_wall(&ch, base + secs);
         } else if self.paused {
             self.seek_in_buffer(secs as f64, false);
@@ -346,5 +368,19 @@ mod tests {
         // a moment before the epoch still lands in a valid slot
         let q = synthetic_programme(-5, "x");
         assert!(q.start_ts <= -5 && -5 < q.end_ts);
+    }
+
+    #[test]
+    fn quick_presses_add_up_from_the_pending_target() {
+        use super::seek_base;
+        let now = 1_000_000;
+        // back 15 s was asked a moment ago (target 985_000 - 15): forward 15 s must start from THAT
+        let pending = Some((now - 15_000, now - 2));
+        assert_eq!(seek_base(pending, now, Some(now - 14_000)), now - 15_000);
+        // an old request that never finished is ignored
+        assert_eq!(seek_base(Some((now - 15_000, now - 60)), now, Some(now - 14_000)), now - 14_000);
+        // nothing pending: the moment on screen, else "now"
+        assert_eq!(seek_base(None, now, Some(now - 500)), now - 500);
+        assert_eq!(seek_base(None, now, None), now);
     }
 }

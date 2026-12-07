@@ -117,6 +117,9 @@ pub struct IptiviApp {
     archive_ready: Arc<Mutex<Option<archive::ArchiveReady>>>,
     archive_gen: Arc<std::sync::atomic::AtomicU64>,
     archive_pending: bool,
+    /// A rewind that is still being opened: (wanted moment, when it was asked). Presses in a
+    /// row add up from it instead of from the old stream that keeps playing meanwhile.
+    archive_target: Option<(i64, i64)>,
     /// When the pause started and which wall-clock moment was on screen then.
     pause_started_ts: Option<i64>,
     paused_at_wall: Option<i64>,
@@ -295,6 +298,7 @@ impl IptiviApp {
             archive_ready: Arc::new(Mutex::new(None)),
             archive_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             archive_pending: false,
+            archive_target: None,
             pause_started_ts: None,
             paused_at_wall: None,
             last_archive_wall: 0,
