@@ -79,6 +79,8 @@ pub struct IptiviApp {
     active_view: ActiveView,
     focused_input: FocusedInput,
     input_cursor: usize,
+    /// First visible character of a long text in the focused field (see `fit_to_field`).
+    input_view_start: std::cell::Cell<usize>,
     m3u_input: String,
     xmltv_input: String,
     xtream_server: String,
@@ -299,6 +301,7 @@ impl IptiviApp {
             },
             focused_input: FocusedInput::None,
             input_cursor: 0,
+            input_view_start: std::cell::Cell::new(0),
             m3u_input: String::new(),
             xmltv_input: String::new(),
             xtream_server: String::new(),
@@ -1508,6 +1511,7 @@ impl IptiviApp {
     /// Ставит фокус в поле, курсор — в конец текста.
     fn focus_input(&mut self, which: FocusedInput) {
         self.input_cursor = self.field_ref(&which).map_or(0, |s| textedit::end(s));
+        self.input_view_start.set(0);
         self.focused_input = which;
     }
 
@@ -1534,26 +1538,36 @@ impl IptiviApp {
             (false, true) => placeholder.to_string(),
             (false, false) => shown,
         };
-        Self::fit_to_field(&text, ((self.last_win_w / self.ui_k - 700.0) / 10.5).max(20.0) as usize)
+        Self::fit_to_field(&text, ((self.last_win_w / self.ui_k - 760.0) / 11.5).max(20.0) as usize, &self.input_view_start)
     }
 
-    /// A line longer than the box must not run under the buttons: show the part around the caret
-    /// (or the start when there is no caret) with "…" where text is cut.
+    /// A line longer than the box must not run under the buttons. The visible part keeps its place
+    /// and moves only when the caret comes within a few characters of an edge; "…" marks cut text.
     /// shortcut: the budget is an estimate from the window width; exact only with text measuring.
-    fn fit_to_field(text: &str, budget: usize) -> String {
+    fn fit_to_field(text: &str, budget: usize, view_start: &std::cell::Cell<usize>) -> String {
+        const MARGIN: usize = 6;
         let chars: Vec<char> = text.chars().collect();
-        if chars.len() <= budget {
+        let len = chars.len();
+        if len <= budget {
+            view_start.set(0);
             return text.to_string();
         }
-        let caret = chars.iter().position(|&c| c == crate::textedit::CARET);
-        let (mut start, mut end) = match caret {
+        let mut start = view_start.get();
+        match chars.iter().position(|&c| c == textedit::CARET) {
             Some(c) => {
-                let s = (c + 1).saturating_sub(budget);
-                (s, (s + budget).min(chars.len()))
+                if c < start + MARGIN {
+                    start = c.saturating_sub(MARGIN);
+                }
+                if c + MARGIN >= start + budget {
+                    start = (c + MARGIN + 1).saturating_sub(budget);
+                }
             }
-            None => (0, budget),
-        };
-        let (cut_left, cut_right) = (start > 0, end < chars.len());
+            None => start = 0,
+        }
+        start = start.min(len - budget);
+        view_start.set(start);
+        let mut end = start + budget;
+        let (cut_left, cut_right) = (start > 0, end < len);
         if cut_left {
             start += 1;
         }
@@ -4680,11 +4694,21 @@ fn subtitle_fallback(status: &str, group: &str, name: &str) -> String {
 #[cfg(test)]
 mod app_tests {
     #[test]
-    fn long_field_text_is_cut_around_caret() {
-        let long = format!("{}{}", "a".repeat(100), crate::textedit::CARET);
-        let out = super::IptiviApp::fit_to_field(&long, 30);
-        assert!(out.chars().count() <= 30 && out.starts_with('…') && out.contains(crate::textedit::CARET));
-        assert_eq!(super::IptiviApp::fit_to_field("short", 30), "short");
+    fn long_field_text_keeps_caret_visible_and_stable() {
+        use std::cell::Cell;
+        let c = crate::textedit::CARET;
+        let v = Cell::new(0);
+        let at = |pos: usize| {
+            let mut t: Vec<char> = "abcdefghij".repeat(10).chars().collect();
+            t.insert(pos, c);
+            t.into_iter().collect::<String>()
+        };
+        let end = super::IptiviApp::fit_to_field(&at(100), 30, &v);
+        assert!(end.starts_with('…') && end.ends_with(c) && end.chars().count() <= 30);
+        // caret moves left by 3: the view stays put, the text right of the caret is visible
+        let left = super::IptiviApp::fit_to_field(&at(97), 30, &v);
+        assert!(left.contains(c) && left.ends_with("hij") && left.chars().count() <= 30);
+        assert_eq!(super::IptiviApp::fit_to_field("short", 30, &Cell::new(0)), "short");
     }
 
     use super::{est_lines, pct_encode, seek_amounts, subtitle_fallback, SeekState};
