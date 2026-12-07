@@ -348,7 +348,10 @@ impl IptiviApp {
                 true
             }
             "enter" | "space" => {
-                if rows == 0 {
+                if self.channels.is_empty() {
+                    // First run: Enter presses the main (highlighted) button.
+                    self.open_phone_setup();
+                } else if rows == 0 {
                     self.settings_return = ActiveView::Home;
                     self.active_view = ActiveView::Settings;
                 } else {
@@ -878,15 +881,56 @@ impl IptiviApp {
     }
 
     fn render_first_run(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        // Low windows (540 px) must still show both buttons with their hints.
+        let low = self.last_win_h < 700.0;
+        // One main way (filled, with a light frame: Enter presses it) and one spare way (outlined).
+        let way = |label: &'static str, hint: &'static str, main: bool, handler: Box<dyn Fn(&mut Self)>, cx: &mut Context<Self>| {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(if low { 60.0 } else { 76.0 }))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_2xl()
+                        .text_2xl()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgb(0xFFFFFF))
+                        .cursor_pointer()
+                        .when(main, |d| {
+                            d.bg(rgb(0x2563EB)).border_4().border_color(rgb(0x93C5FD)).hover(|s| s.bg(rgb(0x3B82F6)))
+                        })
+                        .when(!main, |d| {
+                            d.border_2().border_color(rgb(0x64748B)).hover(|s| s.bg(rgb(0x1E2738)).border_color(rgb(0xC0C8D2)))
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                handler(this);
+                                cx.notify();
+                            }),
+                        )
+                        .child(label),
+                )
+                .child(div().text_lg().text_center().text_color(rgb(HINT)).child(hint))
+        };
         div()
             .flex_1()
             .flex()
             .items_center()
             .justify_center()
+            .px_8()
             .child(
                 div()
-                    .p_8()
-                    .max_w(px(640.0))
+                    .w_full()
+                    .max_w(px(820.0))
+                    .when(low, |d| d.px_8().py_5()).when(!low, |d| d.p_10())
                     .rounded_2xl()
                     .bg(rgb(0x111620))
                     .border_1()
@@ -894,60 +938,37 @@ impl IptiviApp {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap_4()
+                    .when(low, |d| d.gap_3()).when(!low, |d| d.gap_6())
                     .child(
                         div()
-                            .text_2xl()
+                            .text_size(px(if low { 30.0 } else { 40.0 }))
                             .font_weight(gpui::FontWeight::BOLD)
                             .child("Добро пожаловать"),
                     )
                     .child(
                         div()
-                            .text_lg()
-                            .text_color(rgb(0x94A3B8))
-                            .child("Чтобы смотреть телевизор, добавьте список каналов: адрес, который дал ваш провайдер."),
+                            .text_xl()
+                            .text_center()
+                            .text_color(rgb(HINT))
+                            .child("Чтобы смотреть телевизор, добавьте список каналов. Ссылку на него даёт ваш провайдер."),
                     )
-                    .child(
-                        div()
-                            .px_6()
-                            .py_3()
-                            .rounded_full()
-                            .bg(rgb(0x2563EB))
-                            .hover(|s| s.bg(rgb(0x3B82F6)))
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(rgb(0xFFFFFF))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.settings_return = ActiveView::Home;
-                                    this.active_view = ActiveView::Settings;
-                                    cx.notify();
-                                }),
-                            )
-                            .child("Добавить список каналов"),
-                    )
-                    .child(
-                        div()
-                            .px_6()
-                            .py_3()
-                            .rounded_full()
-                            .bg(rgb(0x059669))
-                            .hover(|s| s.bg(rgb(0x10B981)))
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(rgb(0xFFFFFF))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.open_phone_setup();
-                                    cx.notify();
-                                }),
-                            )
-                            .child("Добавить с телефона"),
-                    ),
+                    .child(way(
+                        "Добавить каналы с телефона",
+                        "Наведите камеру телефона на код и вставьте ссылку",
+                        true,
+                        Box::new(|t| t.open_phone_setup()),
+                        cx,
+                    ))
+                    .child(way(
+                        "Ввести ссылку вручную",
+                        "Если ссылка уже есть на этом компьютере",
+                        false,
+                        Box::new(|t| {
+                            t.settings_return = ActiveView::Home;
+                            t.active_view = ActiveView::Settings;
+                        }),
+                        cx,
+                    )),
             )
             .into_any_element()
     }
@@ -980,7 +1001,7 @@ impl IptiviApp {
         )
     }
 
-    /// A title, a short explanation and a real switch (green = on).
+    /// A title, a short explanation and a big switch (green = on). The whole line is the button.
     pub(super) fn switch_row(
         &self,
         title: &'static str,
@@ -989,6 +1010,13 @@ impl IptiviApp {
         handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> gpui::AnyElement {
         div()
+            .min_h(px(64.0))
+            .px_3()
+            .py_2()
+            .rounded_xl()
+            .hover(|s| s.bg(rgb(0x161D29)))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, handler)
             .flex()
             .items_center()
             .justify_between()
@@ -996,39 +1024,40 @@ impl IptiviApp {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().text_lg().text_color(rgb(0xE2E8F0)).child(title))
+                    .child(div().text_lg().text_color(rgb(0xF8FAFC)).child(title))
                     .when(!hint.is_empty(), |d| {
-                        d.child(div().text_base().text_color(rgb(0x94A3B8)).child(hint))
+                        d.child(div().text_base().text_color(rgb(HINT)).child(hint))
                     }),
             )
             .child(
                 div()
                     .flex()
+                    .flex_shrink_0()
                     .items_center()
                     .gap_3()
                     .child(
                         div()
-                            .w(px(64.0))
+                            .w(px(110.0))
+                            .text_right()
                             .text_base()
                             .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(if on { rgb(0x6EE7B7) } else { rgb(0x94A3B8) })
-                            .child(if on { "Вкл" } else { "Выкл" }),
+                            .text_color(if on { rgb(0x6EE7B7) } else { rgb(HINT) })
+                            .child(if on { "Включено" } else { "Выключено" }),
                     )
                     .child(
                         div()
-                            .w(px(72.0))
-                            .h(px(40.0))
+                            .w(px(84.0))
+                            .h(px(48.0))
                             .p(px(4.0))
                             .rounded_full()
                             .flex()
                             .items_center()
                             .when(on, |d| d.justify_end())
-                            .bg(if on { rgb(0x059669) } else { rgb(0x334155) })
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, handler)
-                            .child(div().w(px(32.0)).h(px(32.0)).rounded_full().bg(rgb(0xF8FAFC))),
+                            .bg(if on { rgb(0x059669) } else { rgb(0x475569) })
+                            .child(div().w(px(40.0)).h(px(40.0)).rounded_full().bg(rgb(0xF8FAFC))),
                     ),
             )
             .into_any_element()
@@ -1036,21 +1065,7 @@ impl IptiviApp {
 
     /// Settings card: what the home screen shows, start-up behaviour, statistics.
     pub(super) fn render_home_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        div()
-            .p_5()
-            .rounded_xl()
-            .bg(rgb(0x111620))
-            .border_1()
-            .border_color(rgb(0x1F2735))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_base()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Главная страница"),
-            )
+        settings_card("Главная страница")
             .child(self.flag_row("start_on_home", "При запуске открывать главную", "Если выключить, сразу включится последний канал", cx))
             .child(self.flag_row("home_resume", "Продолжить", "Последний канал и недосмотренные передачи", cx))
             .child(self.flag_row("home_favorites", "Избранное", "", cx))
@@ -1060,28 +1075,18 @@ impl IptiviApp {
             .child(self.flag_row("home_facts", "Интересные факты о просмотре", "Плитка с вашей статистикой на главной", cx))
             .child(self.flag_row("stats_enabled", "Запоминать, что вы смотрите", "Нужно для рядов выше. Хранится только на этом устройстве", cx))
             .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .child(self.pill_btn(
-                        "Настроить список каналов с телефона",
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.open_phone_setup();
-                            cx.notify();
-                        }),
-                    ))
-                    .child(self.pill_btn(
-                        "Очистить историю просмотров",
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.clear_statistics();
-                            cx.notify();
-                        }),
-                    )),
+                div().pt_2().flex().child(big_btn(
+                    "Очистить историю просмотров",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.clear_statistics();
+                        cx.notify();
+                    }),
+                )),
             )
             .into_any_element()
     }
+
 
     /// Scroll controls that work with a mouse that only clicks (wheels are often unreliable):
     /// big up/down buttons and a bar that can be clicked and dragged. Put it inside a `relative`

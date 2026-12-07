@@ -3,6 +3,7 @@ mod catalog_view;
 mod chrome;
 mod home_view;
 mod phone_view;
+use catalog_view::{HINT, big_btn, choice_btn, settings_card};
 
 /// Height of the player bar: timeline row + one row with the captions and the buttons.
 const BOTTOM_BAR_H: f32 = 108.0;
@@ -152,8 +153,9 @@ pub struct IptiviApp {
     /// Window size from the last frame (layout decisions that `&self` code needs).
     last_win_w: f32,
     last_win_h: f32,
-    /// Settings: the rarely needed cards and the login form are folded until asked for.
-    settings_more_open: bool,
+    /// Settings: the long lists (groups, keys) and the login form are folded until asked for.
+    settings_groups_open: bool,
+    settings_keys_open: bool,
     xtream_open: bool,
     add_form_open: bool,
     home_fact_idx: usize,
@@ -180,6 +182,8 @@ pub struct IptiviApp {
     phone_setup: Option<crate::phone_setup::PhoneSetup>,
     phone_qr: Option<phone_view::QrGrid>,
     phone_error: Option<String>,
+    /// A link came from the phone: the phone screen now shows the loading and its result.
+    phone_received: bool,
     /// One line for the home screen: result of the last playlist loading.
     home_notice: Option<String>,
     focus_handle: FocusHandle,
@@ -330,7 +334,8 @@ impl IptiviApp {
             epg_expanded: false,
             last_win_w: 1280.0,
             last_win_h: 720.0,
-            settings_more_open: false,
+            settings_groups_open: false,
+            settings_keys_open: false,
             xtream_open: false,
             add_form_open: false,
             home_fact_idx: 0,
@@ -355,6 +360,7 @@ impl IptiviApp {
             phone_setup: None,
             phone_qr: None,
             phone_error: None,
+            phone_received: false,
             home_notice: None,
             focus_handle: cx.focus_handle(),
             import_in_progress: Arc::new(AtomicBool::new(false)),
@@ -375,7 +381,9 @@ impl IptiviApp {
         }
         if init_view == Some("settings-all") {
             // Developer view: every folded part of the settings opened at once.
-            app.settings_more_open = true;
+            app.settings_groups_open = true;
+            app.settings_keys_open = true;
+            app.add_form_open = true;
             app.xtream_open = true;
         }
         if init_view == Some("phone") {
@@ -1178,11 +1186,15 @@ impl IptiviApp {
                 let target = manual
                     .then(|| self.sources.iter().find(|s| !loaded.is_empty() && s.m3u_location == loaded).map(|s| s.id))
                     .flatten();
+                let on_phone = self.active_view == ActiveView::Phone;
                 match target {
                     Some(id) if self.active_catalog != Some(id) => self.set_active_catalog(id),
                     _ => self.reload_channels(),
                 }
-                if manual && matches!(self.active_view, ActiveView::Settings | ActiveView::Phone) {
+                // The phone screen stays: it shows "Список добавлен" and its own "Готово" button.
+                if on_phone {
+                    self.active_view = ActiveView::Phone;
+                } else if manual && self.active_view == ActiveView::Settings {
                     self.open_home();
                 } else if self.active_view == ActiveView::Home {
                     self.rebuild_home();
@@ -2998,8 +3010,148 @@ impl IptiviApp {
     }
 
     fn render_settings_view(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let m3u_focused = self.focused_input == FocusedInput::M3uInput;
-        let xml_focused = self.focused_input == FocusedInput::XmltvInput;
+        let form_shown = self.sources.is_empty() || self.editing_catalog.is_some() || self.add_form_open;
+        let weak = self.hwdec_mode == "no";
+        // Many thrown-away frames on the channel now playing: the computer does not keep up.
+        let stutters = !weak && self.mpv.as_ref().is_some_and(|m| m.dropped_frames() > 100);
+        let shown_groups = self.cached_groups.iter().filter(|(g, _)| !self.hidden_groups.contains(g)).count();
+        let auto = self.auto_refresh_hours != 0;
+        let auto_text = match self.auto_refresh_hours {
+            6 => "Каждые 6 часов".to_string(),
+            24 => "Раз в день".to_string(),
+            72 => "Раз в 3 дня".to_string(),
+            168 => "Раз в неделю".to_string(),
+            h => format!("Каждые {h} ч."),
+        };
+
+        let viewing = settings_card("Просмотр")
+            .child(self.switch_row(
+                "Название канала на экране",
+                "При переключении канала показывать его название и передачу поверх картинки",
+                self.osd_visible,
+                cx.listener(|this, _, _, cx| {
+                    this.toggle_osd();
+                    cx.notify();
+                }),
+            ))
+            .child(
+                div()
+                    .pt_2()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(div().text_lg().text_color(rgb(0xE2E8F0)).child("Режим картинки"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_3()
+                            .child(choice_btn("Обычный", !weak, cx.listener(|t, _, _, cx| {
+                                t.set_decode_mode("auto-copy");
+                                cx.notify();
+                            })))
+                            .child(choice_btn("Экономный", weak, cx.listener(|t, _, _, cx| {
+                                t.set_decode_mode("no");
+                                cx.notify();
+                            }))),
+                    )
+                    .child(div().text_base().text_color(rgb(HINT)).child(
+                        "Если картинка тормозит или дёргается — выберите «Экономный». Он бережёт память старого компьютера.",
+                    ))
+                    .when(stutters, |d| {
+                        d.child(
+                            div()
+                                .text_lg()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(0xFBBF24))
+                                .child("Сейчас картинка подтормаживает. Попробуйте «Экономный»."),
+                        )
+                    }),
+            )
+            .when(!self.cached_groups.is_empty(), |d| {
+                d.child(self.disclosure_row(
+                    "Группы каналов",
+                    format!("Показано {shown_groups} из {}. Лишние группы можно спрятать", self.cached_groups.len()),
+                    self.settings_groups_open,
+                    cx.listener(|this, _, _, cx| {
+                        this.settings_groups_open = !this.settings_groups_open;
+                        cx.notify();
+                    }),
+                ))
+                .when(self.settings_groups_open, |d| d.child(self.render_groups_list(cx)))
+            });
+
+        let refresh = settings_card("Обновление списка каналов")
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(choice_btn("Автоматически", auto, cx.listener(|t, _, _, cx| {
+                        if t.auto_refresh_hours == 0 {
+                            t.set_auto_refresh_hours(24);
+                        }
+                        cx.notify();
+                    })))
+                    .child(choice_btn("Вручную", !auto, cx.listener(|t, _, _, cx| {
+                        t.set_auto_refresh_hours(0);
+                        cx.notify();
+                    }))),
+            )
+            .child(div().text_base().text_color(rgb(HINT)).child(if auto {
+                format!("{auto_text} плеер сам загрузит свежий список каналов и телепрограмму.")
+            } else {
+                "Список сам не меняется. Чтобы обновить, нажмите «Изменить» у списка, затем «Сохранить и обновить».".to_string()
+            }));
+
+        let keys = settings_card("Помощь")
+            .child(self.disclosure_row(
+                "Клавиши",
+                "Какие кнопки клавиатуры что делают".to_string(),
+                self.settings_keys_open,
+                cx.listener(|this, _, _, cx| {
+                    this.settings_keys_open = !this.settings_keys_open;
+                    cx.notify();
+                }),
+            ))
+            .when(self.settings_keys_open, |d| {
+                d.children(
+                    [
+                        ("↑ ↓", "следующий и предыдущий канал"),
+                        ("0–9", "набрать номер канала"),
+                        ("←", "назад на 15 секунд (в эфире нужен архив у канала)"),
+                        ("→", "вперёд на 15 секунд (только в записи, в будущее нельзя)"),
+                        ("Пробел", "пауза; во время паузы можно перемотать назад"),
+                        ("F", "на весь экран и обратно"),
+                        ("M", "выключить и включить звук"),
+                        ("+ и −", "громче и тише"),
+                        ("G", "программа передач"),
+                        ("S", "добавить текущий канал в избранное или убрать"),
+                        ("L", "найти текущий канал в списке"),
+                        ("C", "следующий список каналов"),
+                        ("B", "вернуться на прошлый канал"),
+                        ("/", "поиск канала"),
+                        ("В поле", "← → Home End Delete — править текст в поле"),
+                        ("Esc", "закрыть экран или выйти из полного экрана"),
+                    ]
+                    .into_iter()
+                    .map(|(key, what)| {
+                        div()
+                            .flex()
+                            .gap_4()
+                            .text_lg()
+                            .child(
+                                div()
+                                    .w(px(90.0))
+                                    .flex_shrink_0()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xF8FAFC))
+                                    .child(key),
+                            )
+                            .child(div().flex_1().min_w_0().text_color(rgb(HINT)).child(what))
+                    }),
+                )
+            });
 
         let scroller = div()
             .flex_1()
@@ -3009,655 +3161,20 @@ impl IptiviApp {
             .track_scroll(&self.settings_scroll)
             .overflow_y_scroll()
             .bg(rgb(0x0B0E14))
-            .px_8()
-            .pb_6()
+            .pl_8()
+            .pb_8()
             .pr(px(64.0))
             .flex()
             .flex_col()
-            .gap_5()
+            .items_center()
+            .gap_6()
+            // Child 0 is the lists card and child 1 the form: `begin_edit_catalog` scrolls to it.
             .child(self.render_catalogs_settings(cx))
-            .when(!(self.sources.is_empty() || self.editing_catalog.is_some() || self.add_form_open), |d| {
-                d.child(
-                    div()
-                        .px_5()
-                        .py_4()
-                        .rounded_xl()
-                        .bg(rgb(0x1D4ED8))
-                        .hover(|s| s.bg(rgb(0x2563EB)))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.add_form_open = true;
-                                this.settings_notice = None;
-                                cx.notify();
-                            }),
-                        )
-                        .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(0xFFFFFF)).child("Добавить список каналов"))
-                        .child(div().text_2xl().text_color(rgb(0xFFFFFF)).child("+")),
-                )
-            })
-            .when(self.sources.is_empty() || self.editing_catalog.is_some() || self.add_form_open, |d| d
-            .child(
-                // Playlist & EPG sources
-                div()
-                    .p_5()
-                    .rounded_xl()
-                    .bg(rgb(0x111620))
-                    .border_1()
-                    .border_color(rgb(0x1F2735))
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(if self.editing_catalog.is_some() {
-                                "Изменить список каналов"
-                            } else {
-                                "Добавить список каналов"
-                            }),
-                    )
-                    .when(self.import_in_progress.load(Ordering::SeqCst) || self.settings_notice.is_some(), |d| {
-                        d.child(
-                            div()
-                                .text_lg()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(if self.import_in_progress.load(Ordering::SeqCst) {
-                                    rgb(0xFBBF24)
-                                } else if self.settings_notice.as_deref().is_some_and(|n| n.starts_with("Готово") || n.starts_with("Импорт") || n.starts_with("Автообновление")) {
-                                    rgb(0x86EFAC)
-                                } else {
-                                    rgb(0xFCA5A5)
-                                })
-                                .child(if self.import_in_progress.load(Ordering::SeqCst) {
-                                    "Загружаем список каналов, это может занять минуту…".to_string()
-                                } else {
-                                    self.settings_notice.clone().unwrap_or_default()
-                                }),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(div().text_base().text_color(rgb(0xB6C2D2)).child("Название (как показывать на вкладках):"))
-                            .child(self.input_field(&self.catalog_name_input, "Например: Дом (необязательно)", FocusedInput::CatalogName, cx)),
-                    )
-                    .child(self.pill_btn(
-                        if self.xtream_open { "Скрыть вход по логину и паролю" } else { "У меня логин и пароль" },
-                        self.xtream_open,
-                        cx.listener(|this, _, _, cx| {
-                            this.xtream_open = !this.xtream_open;
-                            cx.notify();
-                        }),
-                    ))
-                    .when(self.xtream_open, |d| d
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .text_base()
-                                    .text_color(rgb(0xB6C2D2))
-                                    .child("Вход по логину и паролю (если провайдер дал их вместо ссылки):"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w(px(180.0))
-                                            .px_3()
-                                            .py_2()
-                                            .rounded_lg()
-                                            .bg(rgb(0x0B0E14))
-                                            .border_1()
-                                            .border_color(if self.focused_input == FocusedInput::XtreamServer {
-                                                rgb(0x38BDF8)
-                                            } else {
-                                                rgb(0x232C3B)
-                                            })
-                                            .text_base()
-                                            .text_color(if self.xtream_server.is_empty() {
-                                                rgb(0xA8B5C7)
-                                            } else {
-                                                rgb(0xF8FAFC)
-                                            })
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.focus_input(FocusedInput::XtreamServer);
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .child(self.field_display(&FocusedInput::XtreamServer, "Сервер (http://host:port)", false)),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(150.0))
-                                            .px_3()
-                                            .py_2()
-                                            .rounded_lg()
-                                            .bg(rgb(0x0B0E14))
-                                            .border_1()
-                                            .border_color(if self.focused_input == FocusedInput::XtreamUser {
-                                                rgb(0x38BDF8)
-                                            } else {
-                                                rgb(0x232C3B)
-                                            })
-                                            .text_base()
-                                            .text_color(if self.xtream_user.is_empty() {
-                                                rgb(0xA8B5C7)
-                                            } else {
-                                                rgb(0xF8FAFC)
-                                            })
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.focus_input(FocusedInput::XtreamUser);
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .child(self.field_display(&FocusedInput::XtreamUser, "Логин", false)),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(150.0))
-                                            .px_3()
-                                            .py_2()
-                                            .rounded_lg()
-                                            .bg(rgb(0x0B0E14))
-                                            .border_1()
-                                            .border_color(if self.focused_input == FocusedInput::XtreamPass {
-                                                rgb(0x38BDF8)
-                                            } else {
-                                                rgb(0x232C3B)
-                                            })
-                                            .text_base()
-                                            .text_color(if self.xtream_pass.is_empty() {
-                                                rgb(0xA8B5C7)
-                                            } else {
-                                                rgb(0xF8FAFC)
-                                            })
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.focus_input(FocusedInput::XtreamPass);
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .child(self.field_display(&FocusedInput::XtreamPass, "Пароль", true)),
-                                    )
-                                    .child(self.pill_btn(
-                                        "Войти по логину и паролю",
-                                        false,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.apply_xtream_login();
-                                            cx.notify();
-                                        }),
-                                    )),
-                            ),
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .text_base()
-                                    .text_color(rgb(0xB6C2D2))
-                                    .child("Адрес списка каналов (ссылка или путь к файлу):"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .px_3()
-                                            .py_2p5()
-                                            .rounded_lg()
-                                            .bg(rgb(0x0B0E14))
-                                            .border_1()
-                                            .border_color(if m3u_focused {
-                                                rgb(0x38BDF8)
-                                            } else {
-                                                rgb(0x232C3B)
-                                            })
-                                            .text_base()
-                                            .text_color(if self.m3u_input.is_empty() {
-                                                rgb(0xA8B5C7)
-                                            } else {
-                                                rgb(0xF8FAFC)
-                                            })
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.focus_input(FocusedInput::M3uInput);
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .on_mouse_down(
-                                                MouseButton::Middle,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.focus_input(FocusedInput::M3uInput);
-                                                    if let Some(text) = cx
-                                                        .read_from_primary()
-                                                        .or_else(|| cx.read_from_clipboard())
-                                                        .and_then(|item| item.text())
-                                                    {
-                                                        this.paste_into_focused(&text);
-                                                    }
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .child(self.field_display(&FocusedInput::M3uInput, "Кликните и вставьте (Ctrl+V) ссылку на список каналов", false)),
-                                    )
-                                    .child(self.pill_btn(
-                                        "Вставить",
-                                        false,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.focus_input(FocusedInput::M3uInput);
-                                            if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                                                this.paste_into_focused(&text);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    ))
-                                    .child(self.pill_btn(
-                                        "Очистить",
-                                        false,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.focus_input(FocusedInput::M3uInput);
-                                            this.clear_focused();
-                                            cx.notify();
-                                        }),
-                                    ))
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .text_base()
-                                    .text_color(rgb(0xB6C2D2))
-                                    .child("Адрес телепрограммы (необязательно):"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .px_3()
-                                            .py_2p5()
-                                            .rounded_lg()
-                                            .bg(rgb(0x0B0E14))
-                                            .border_1()
-                                            .border_color(if xml_focused {
-                                                rgb(0x38BDF8)
-                                            } else {
-                                                rgb(0x232C3B)
-                                            })
-                                            .text_base()
-                                            .text_color(if self.xmltv_input.is_empty() {
-                                                rgb(0xA8B5C7)
-                                            } else {
-                                                rgb(0xF8FAFC)
-                                            })
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.focus_input(FocusedInput::XmltvInput);
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .on_mouse_down(
-                                                MouseButton::Middle,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.focus_input(FocusedInput::XmltvInput);
-                                                    if let Some(text) = cx
-                                                        .read_from_primary()
-                                                        .or_else(|| cx.read_from_clipboard())
-                                                        .and_then(|item| item.text())
-                                                    {
-                                                        this.paste_into_focused(&text);
-                                                    }
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .child(self.field_display(&FocusedInput::XmltvInput, "Кликните и вставьте (Ctrl+V) ссылку на программу", false)),
-                                    )
-                                    .child(self.pill_btn(
-                                        "Вставить",
-                                        false,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.focus_input(FocusedInput::XmltvInput);
-                                            if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                                                this.paste_into_focused(&text);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    ))
-                                    .child(self.pill_btn(
-                                        "Очистить",
-                                        false,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.focus_input(FocusedInput::XmltvInput);
-                                            this.clear_focused();
-                                            cx.notify();
-                                        }),
-                                    ))
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2p5()
-                            .pt_1()
-                            .child(
-                                div()
-                                    .px_5()
-                                    .py_2p5()
-                                    .rounded_xl()
-                                    .bg(rgb(0x2563EB))
-                                    .cursor_pointer()
-                                    .text_base()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.focused_input = FocusedInput::None;
-                                            this.start_import();
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(if self.editing_catalog.is_some() { "Сохранить и обновить" } else { "Добавить и загрузить" }),
-                            )
-                            .when_some(self.editing_catalog, |d, id| {
-                                let confirm = matches!(self.pending_delete, Some((pid, until)) if pid == id && until >= Self::now_ts());
-                                d.child(self.pill_btn(
-                                    if confirm { "Точно удалить?" } else { "Удалить список" },
-                                    confirm,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.request_delete_catalog(id);
-                                        cx.notify();
-                                    }),
-                                ))
-                                .child(self.pill_btn(
-                                    "Отмена",
-                                    false,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.cancel_edit_catalog();
-                                        cx.notify();
-                                    }),
-                                ))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .px_3()
-                            .py_2()
-                            .rounded_lg()
-                            .bg(rgb(0x0B0E14))
-                            .border_1()
-                            .border_color(rgb(0x1F2735))
-                            .text_base()
-                            .text_color(rgb(0xB6C2D2))
-                            .child(self.status_msg.clone()),
-                    )
-            ))
-            .child(
-                div()
-                    .px_5()
-                    .py_4()
-                    .rounded_xl()
-                    .bg(rgb(0x111620))
-                    .border_1()
-                    .border_color(rgb(0x1F2735))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(0x161D29)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.settings_more_open = !this.settings_more_open;
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).child("Ещё настройки"))
-                            .child(div().text_base().text_color(rgb(0xB6C2D2)).child("Как показывать видео, обновление списка, группы каналов, главная страница, клавиши")),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().text_lg().text_color(rgb(0xB6C2D2)).child(if self.settings_more_open { "Свернуть" } else { "Развернуть" }))
-                            .child(div().text_2xl().text_color(rgb(0x7DD3FC)).child(if self.settings_more_open { "▲" } else { "▼" })),
-                    ),
-            )
-            .when(self.settings_more_open, |d| d
-            .child(
-                // Rare channel management actions (Favorites edit mode, OSD, Group hiding)
-                div()
-                    .p_5()
-                    .rounded_xl()
-                    .bg(rgb(0x111620))
-                    .border_1()
-                    .border_color(rgb(0x1F2735))
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Каналы и интерфейс"),
-                    )
-                    .child(
-                        self.switch_row(
-                            "Надписи поверх видео",
-                            "Название канала и передачи на картинке",
-                            self.osd_visible,
-                            cx.listener(|this, _, _, cx| {
-                                this.toggle_osd();
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .pt_2()
-                            .text_base()
-                            .text_color(rgb(0xB6C2D2))
-                            .child("Как показывать видео:"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(self.pill_btn(
-                                "Обычный",
-                                self.hwdec_mode != "no",
-                                cx.listener(|t, _, _, cx| {
-                                    t.set_decode_mode("auto-copy");
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(self.pill_btn(
-                                "Экономный",
-                                self.hwdec_mode == "no",
-                                cx.listener(|t, _, _, cx| {
-                                    t.set_decode_mode("no");
-                                    cx.notify();
-                                }),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_base()
-                            .text_color(rgb(0xA8B5C7))
-                            .child(if self.hwdec_mode == "no" {
-                                "Включайте, если видео тормозит или компьютер старый. Занимает меньше памяти."
-                            } else {
-                                "Подходит большинству компьютеров: плавная картинка."
-                            }),
-                    )
-                    .child(
-                        div()
-                            .pt_2()
-                            .text_base()
-                            .text_color(rgb(0xB6C2D2))
-                            .child("Обновлять список каналов:"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(self.pill_btn("Только вручную", self.auto_refresh_hours == 0, cx.listener(|t, _, _, cx| {
-                                t.set_auto_refresh_hours(0);
-                                cx.notify();
-                            })))
-                            .child(self.pill_btn("Каждые 6 часов", self.auto_refresh_hours == 6, cx.listener(|t, _, _, cx| {
-                                t.set_auto_refresh_hours(6);
-                                cx.notify();
-                            })))
-                            .child(self.pill_btn("Раз в день", self.auto_refresh_hours == 24, cx.listener(|t, _, _, cx| {
-                                t.set_auto_refresh_hours(24);
-                                cx.notify();
-                            })))
-                            .child(self.pill_btn("Раз в 3 дня", self.auto_refresh_hours == 72, cx.listener(|t, _, _, cx| {
-                                t.set_auto_refresh_hours(72);
-                                cx.notify();
-                            })))
-                            .child(self.pill_btn("Раз в неделю", self.auto_refresh_hours == 168, cx.listener(|t, _, _, cx| {
-                                t.set_auto_refresh_hours(168);
-                                cx.notify();
-                            }))),
-                    )
-                    .when(!self.cached_groups.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .pt_2()
-                                .text_base()
-                                .text_color(rgb(0xB6C2D2))
-                                .child("Какие группы каналов показывать (нажмите на группу, чтобы скрыть или показать):"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .children(self.cached_groups.iter().map(|(gname, count)| {
-                                    let is_hidden = self.hidden_groups.contains(gname);
-                                    let g_toggle = gname.clone();
-                                    div()
-                                        .px_3()
-                                        .py_1p5()
-                                        .rounded_full()
-                                        .cursor_pointer()
-                                        .text_base()
-                                        .bg(if is_hidden { rgb(0x7F1D1D) } else { rgb(0x065F46) })
-                                        .text_color(if is_hidden { rgb(0xFCA5A5) } else { rgb(0x6EE7B7) })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.toggle_group_hidden(&g_toggle);
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child(format!("{} {gname} ({count})", if is_hidden { "✕" } else { "✓" }))
-                                })),
-                        )
-                    }),
-            )
+            .when(form_shown, |d| d.child(self.render_catalog_form(cx)))
+            .child(viewing)
+            .child(refresh)
             .child(self.render_home_settings(cx))
-            .child(
-                // Keyboard help: the keys exist but nothing on screen used to tell about them
-                div()
-                    .p_5()
-                    .rounded_xl()
-                    .bg(rgb(0x111620))
-                    .border_1()
-                    .border_color(rgb(0x1F2735))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Клавиши"),
-                    )
-                    .children(
-                        [
-                            ("↑ ↓", "следующий и предыдущий канал"),
-                            ("0–9", "набрать номер канала"),
-                            ("←", "назад на 15 секунд (в эфире нужен архив у канала)"),
-                            ("→", "вперёд на 15 секунд (только в записи, в будущее нельзя)"),
-                            ("Пробел", "пауза; во время паузы можно перемотать назад"),
-                            ("F", "на весь экран и обратно"),
-                            ("M", "выключить и включить звук"),
-                            ("+ и −", "громче и тише"),
-                            ("G", "программа передач"),
-                            ("S", "добавить текущий канал в избранное или убрать"),
-                            ("L", "найти текущий канал в списке"),
-                            ("C", "следующий каталог"),
-                            ("B", "вернуться на прошлый канал"),
-                            ("/", "поиск канала"),
-                            ("В поле", "← → Home End Delete — править текст в поле"),
-                            ("Esc", "закрыть экран или выйти из полного экрана"),
-                        ]
-                        .into_iter()
-                        .map(|(key, what)| {
-                            div()
-                                .flex()
-                                .gap_3()
-                                .text_base()
-                                .child(
-                                    div()
-                                        .w(px(80.0))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(0xE2E8F0))
-                                        .child(key),
-                                )
-                                .child(div().text_color(rgb(0xB6C2D2)).child(what))
-                        }),
-                    ),
-            )
-            )
-            ;
+            .child(keys);
         let close = self.bar_button("Назад", Box::new(|t| t.close_settings()), cx);
         let bar = self.top_bar("Настройки", vec![close], cx);
         let controls = self.scroll_controls(&self.settings_scroll, cx);
@@ -3678,6 +3195,199 @@ impl IptiviApp {
                     .child(scroller)
                     .child(controls),
             )
+            .into_any_element()
+    }
+
+    /// A link field with big "paste" and "clear" buttons; the middle mouse button pastes too.
+    fn link_field(&self, label: &'static str, which: FocusedInput, placeholder: &'static str, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let focused = self.focused_input == which;
+        let empty = self.field_ref(&which).is_none_or(|v| v.is_empty());
+        let (w1, w2, w3, w4) = (which.clone(), which.clone(), which.clone(), which.clone());
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().text_lg().text_color(rgb(0xE2E8F0)).child(label))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(280.0))
+                            .min_h(px(56.0))
+                            .px_4()
+                            .py_3()
+                            .rounded_xl()
+                            .bg(rgb(0x0B0E14))
+                            .border_2()
+                            .border_color(if focused { rgb(0x38BDF8) } else { rgb(0x334155) })
+                            .text_lg()
+                            .text_color(if empty { rgb(0xA8B5C7) } else { rgb(0xF8FAFC) })
+                            .cursor_text()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.focus_input(w1.clone());
+                                    cx.notify();
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Middle,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.focus_input(w2.clone());
+                                    if let Some(text) = cx
+                                        .read_from_primary()
+                                        .or_else(|| cx.read_from_clipboard())
+                                        .and_then(|item| item.text())
+                                    {
+                                        this.paste_into_focused(&text);
+                                    }
+                                    cx.notify();
+                                }),
+                            )
+                            .child(self.field_display(&which, placeholder, matches!(which, FocusedInput::XtreamPass))),
+                    )
+                    .child(big_btn(
+                        "Вставить",
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            this.focus_input(w3.clone());
+                            if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                                this.paste_into_focused(&text);
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .child(big_btn(
+                        "Очистить",
+                        false,
+                        cx.listener(move |this, _, _, cx| {
+                            this.focus_input(w4.clone());
+                            this.clear_focused();
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// The card for adding a list by hand or changing one.
+    fn render_catalog_form(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let loading = self.import_in_progress.load(Ordering::SeqCst);
+        settings_card(if self.editing_catalog.is_some() { "Изменить список каналов" } else { "Ввести ссылку вручную" })
+            .when(loading || self.settings_notice.is_some(), |d| {
+                d.child(
+                    div()
+                        .text_lg()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(if loading {
+                            rgb(0xFBBF24)
+                        } else if self.settings_notice.as_deref().is_some_and(|n| n.starts_with("Готово") || n.starts_with("Импорт") || n.starts_with("Автообновление")) {
+                            rgb(0x86EFAC)
+                        } else {
+                            rgb(0xFCA5A5)
+                        })
+                        .child(if loading {
+                            "Загружаем список каналов, это может занять минуту…".to_string()
+                        } else {
+                            self.settings_notice.clone().unwrap_or_default()
+                        }),
+                )
+            })
+            .child(self.link_field(
+                "Ссылка на список каналов (или путь к файлу)",
+                FocusedInput::M3uInput,
+                "Нажмите сюда и вставьте ссылку (Ctrl+V)",
+                cx,
+            ))
+            .child(self.link_field(
+                "Ссылка на телепрограмму (необязательно)",
+                FocusedInput::XmltvInput,
+                "Обычно не нужна: программа приходит вместе со списком",
+                cx,
+            ))
+            .child(self.link_field("Название списка (необязательно)", FocusedInput::CatalogName, "Например: Дом", cx))
+            .child(
+                div().flex().child(big_btn(
+                    if self.xtream_open { "Скрыть вход по логину и паролю" } else { "Провайдер дал логин и пароль?" },
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        this.xtream_open = !this.xtream_open;
+                        cx.notify();
+                    }),
+                )),
+            )
+            .when(self.xtream_open, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .p_4()
+                        .rounded_xl()
+                        .bg(rgb(0x161D29))
+                        .child(div().text_base().text_color(rgb(HINT)).child("Заполните, если провайдер дал логин и пароль вместо ссылки:"))
+                        .child(self.link_field("Адрес сервера", FocusedInput::XtreamServer, "Например: http://tv.example.com:8080", cx))
+                        .child(self.link_field("Логин", FocusedInput::XtreamUser, "Логин от провайдера", cx))
+                        .child(self.link_field("Пароль", FocusedInput::XtreamPass, "Пароль от провайдера", cx))
+                        .child(div().flex().child(big_btn(
+                            "Войти по логину и паролю",
+                            true,
+                            cx.listener(|this, _, _, cx| {
+                                this.apply_xtream_login();
+                                cx.notify();
+                            }),
+                        ))),
+                )
+            })
+            .child(
+                div()
+                    .pt_2()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(big_btn(
+                        if self.editing_catalog.is_some() { "Сохранить и обновить" } else { "Добавить и загрузить" },
+                        true,
+                        cx.listener(|this, _, _, cx| {
+                            this.focused_input = FocusedInput::None;
+                            this.start_import();
+                            cx.notify();
+                        }),
+                    ))
+                    .when(!self.sources.is_empty(), |d| {
+                        d.child(big_btn(
+                            "Отмена",
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.add_form_open = false;
+                                this.cancel_edit_catalog();
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .when_some(self.editing_catalog, |d, id| {
+                        let confirm = matches!(self.pending_delete, Some((pid, until)) if pid == id && until >= Self::now_ts());
+                        d.child(
+                            big_btn(
+                                if confirm { "Нажмите ещё раз, чтобы удалить" } else { "Удалить список" },
+                                confirm,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.request_delete_catalog(id);
+                                    cx.notify();
+                                }),
+                            )
+                            .when(confirm, |b| b.bg(rgb(0xB91C1C)).hover(|s| s.bg(rgb(0xDC2626)))),
+                        )
+                    }),
+            )
+            .when(!self.status_msg.is_empty(), |d| {
+                d.child(div().text_base().text_color(rgb(HINT)).child(self.status_msg.clone()))
+            })
             .into_any_element()
     }
 
