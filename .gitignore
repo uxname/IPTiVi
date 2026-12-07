@@ -1,2 +1,5 @@
 /target
 /.claude/
+/packaging/out/
+/packaging/tools/*
+!/packaging/tools/SHA256SUMS

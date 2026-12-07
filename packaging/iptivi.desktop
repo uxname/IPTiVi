@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=TV
+Comment=IPTV
+Exec=iptivi
+Icon=iptivi
+Categories=AudioVideo;Video;TV;
+Terminal=false

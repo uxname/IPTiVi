@@ -47,3 +47,4 @@ cargo test <имя>       # один тест, например: cargo test catc
 - **`catchup.rs`** строит URL архива по типу провайдера (default, flussonic, shift, append, xtream), учитывает `catchup-days` и сдвиг `tvg-shift`.
 - **`search.rs`** — фильтр списка каналов по группе и словам запроса; возвращает индексы в `Vec<Channel>` (рассчитан на 10k каналов).
 - **`logos.rs`** — дисковый кэш логотипов с ограничением по размеру; **`logger.rs`** — файловый лог и panic hook; **`single_instance.rs`** — блокировка файлом и Unix-сокет: второй запуск поднимает окно первого.
+- **Поставка.** Только AppImage: `packaging/build-appimage.sh` (docker, Debian 12, glibc ≥ 2.36), подробности и проверенные версии инструментов — в `packaging/README.md`.

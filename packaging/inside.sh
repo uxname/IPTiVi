@@ -1,0 +1,57 @@
+#!/bin/sh
+# Runs inside the build container: release build, AppDir with bundled libmpv & co, then the AppImage.
+set -eu
+export APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 ARCH=x86_64
+cd /src
+cargo build --release --locked
+VER=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+
+# Build tools: pinned official releases; the first download writes its sha256 to SHA256SUMS,
+# every later build verifies it (see README.md).
+T=/tools
+LD=linuxdeploy-1-alpha-20251107-1-x86_64.AppImage
+AT=appimagetool-1.9.1-x86_64.AppImage
+get() { # file url
+  [ -f "$T/$1" ] || { wget -q -O "$T/$1" "$2" && chmod +x "$T/$1"; }
+  if grep -q " $1\$" "$T/SHA256SUMS"; then
+    (cd $T && grep " $1\$" SHA256SUMS | sha256sum -c -) || { echo "CHECKSUM MISMATCH: $1" >&2; exit 1; }
+  else
+    (cd $T && sha256sum "$1" >> SHA256SUMS); echo "first download of $1: checksum recorded"
+  fi
+}
+get $LD https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
+get $AT https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+
+A=/tmp/AppDir; rm -rf $A
+# Libraries of the video card and of the desktop stay on the target system (drivers must match it).
+EX=""
+for l in 'libGL.so*' 'libGLX*' 'libGLdispatch*' 'libEGL*' 'libOpenGL*' 'libvulkan*' 'libdrm*' 'libgbm*' \
+         'libX11.so*' 'libX11-xcb*' 'libxcb.so*' 'libwayland-*' 'libxkbcommon*' 'libfontconfig*' 'libfreetype*' \
+         'libnvidia*' 'libcuda*'; do EX="$EX --exclude-library $l"; done
+# linuxdeploy's own exclude list would leave these on the system, but a bare TV system may lack
+# them and the program would not even start: bundle them explicitly.
+FORCE=""
+for l in libasound.so.2 libjack.so.0 libpipewire-0.3.so.0 libfribidi.so.0 libharfbuzz.so.0 libusb-1.0.so.0; do
+  FORCE="$FORCE -l $(ldconfig -p | awk -v n=$l '$1==n{print $NF; exit}')"
+done
+$T/$LD --appdir $A -e /cache/target/release/iptivi \
+  -d packaging/iptivi.desktop -i packaging/iptivi.svg $EX $FORCE
+rm -f $A/AppRun
+cat > $A/AppRun <<'EOF'
+#!/bin/sh
+HERE="$(dirname "$(readlink -f "$0")")"
+export LD_LIBRARY_PATH="$HERE/usr/lib:${LD_LIBRARY_PATH:-}"
+exec "$HERE/usr/bin/iptivi" "$@"
+EOF
+chmod +x $A/AppRun
+
+echo "== system libraries still needed (not bundled):"
+for f in $A/usr/bin/iptivi $A/usr/lib/*.so*; do LD_LIBRARY_PATH=$A/usr/lib ldd "$f" 2>/dev/null; done \
+  | awk '/=>/ && $3 !~ /^\/tmp/ {print $1}' | sort -u
+echo "== missing:"; LD_LIBRARY_PATH=$A/usr/lib ldd $A/usr/bin/iptivi | grep "not found" || echo none
+
+mkdir -p /out
+rm -f /out/*.AppImage
+OUT=/out/iptivi-$VER-${GIT_HASH:-nogit}-x86_64.AppImage
+$T/$AT $A $OUT
+ls -l /cache/target/release/iptivi $OUT
