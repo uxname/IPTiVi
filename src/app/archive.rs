@@ -192,6 +192,10 @@ impl IptiviApp {
                 .timeout_connect(Some(Duration::from_secs(6)))
                 .timeout_recv_response(Some(Duration::from_secs(8)))
                 .timeout_per_read(Some(Duration::from_secs(8)))
+                // Whole-request limit: a server that drips a byte every few seconds must not keep a
+                // thread and a socket open for ever.
+                .timeout_global(Some(Duration::from_secs(15)))
+                .max_redirects(3)
                 .build()
                 .into();
             let probed: Vec<(String, Option<i64>)> = candidates
@@ -422,6 +426,10 @@ impl IptiviApp {
                 .timeout_connect(Some(Duration::from_secs(6)))
                 .timeout_recv_response(Some(Duration::from_secs(8)))
                 .timeout_per_read(Some(Duration::from_secs(8)))
+                // Whole-request limit: a server that drips a byte every few seconds must not keep a
+                // thread and a socket open for ever.
+                .timeout_global(Some(Duration::from_secs(15)))
+                .max_redirects(3)
                 .build()
                 .into();
             let anchor = fetch_media_playlist(&agent, &url)

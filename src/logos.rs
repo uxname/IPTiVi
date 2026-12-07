@@ -74,7 +74,11 @@ impl LogoCache {
             return None;
         }
         let target = self.dir.join(format!("{}.img", hash_url(url)));
-        fs::write(&target, &bytes).ok()?;
+        // Written under a temporary name and renamed: a crash or a full disk never leaves a
+        // truncated file that would pass for a finished logo.
+        let tmp = self.dir.join(format!("{}.part", hash_url(url)));
+        fs::write(&tmp, &bytes).ok()?;
+        fs::rename(&tmp, &target).ok()?;
         self.evict_if_needed();
         Some(target)
     }
