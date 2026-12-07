@@ -7,7 +7,6 @@ use crate::home::{self, KEEP_DAYS, MIN_WATCH_SECS};
 use crate::models::ResumeEntry;
 use chrono::Timelike;
 
-const TILE_W: f32 = 300.0;
 const TILE_H: f32 = 200.0;
 const ROW_LEN: usize = 10;
 const FAVORITES_LEN: usize = 14;
@@ -243,7 +242,7 @@ impl IptiviApp {
         let with_archive = self
             .channels
             .iter()
-            .filter(|c| c.catchup != CatchupType::None || c.catchup_days > 0)
+            .filter(|c| c.has_archive())
             .count();
         let name_of = |u: &str| by_url.get(u).map(|c| c.name.clone());
         self.home_facts = home::facts(&log, now, tz, &name_of, self.channels.len(), with_archive);
@@ -255,7 +254,6 @@ impl IptiviApp {
                 None => rows.push(HomeRow { title: "Для вас", hint: "", tiles: vec![info], reshuffle: false }),
             }
         }
-        self.home_shelves = rows.iter().map(|_| ScrollHandle::new()).collect();
         self.home_rows = rows;
         self.home_focus = (0, 0);
         self.fetch_missing_logos();
@@ -322,19 +320,10 @@ impl IptiviApp {
         let rows = self.home_rows.len();
         match key {
             "left" | "right" | "up" | "down" if rows > 0 => {
-                let (mut r, mut c) = (row.min(rows - 1), col);
-                match key {
-                    "left" => c = c.saturating_sub(1),
-                    "right" => c += 1,
-                    "up" => r = r.saturating_sub(1),
-                    _ => r = (r + 1).min(rows - 1),
-                }
-                c = c.min(self.home_rows[r].tiles.len().saturating_sub(1));
-                self.home_focus = (r, c);
-                self.home_scroll.scroll_to_item(r);
-                if let Some(h) = self.home_shelves.get(r) {
-                    h.scroll_to_item(c);
-                }
+                let sizes: Vec<usize> = self.home_rows.iter().map(|r| r.tiles.len()).collect();
+                let cols = home::grid_layout(self.last_win_w).0;
+                self.home_focus = home::move_focus(&sizes, cols, (row, col), key);
+                self.home_scroll.scroll_to_item(self.home_focus.0);
                 true
             }
             "c" => {
@@ -466,11 +455,12 @@ impl IptiviApp {
         row: usize,
         col: usize,
         tile: &HomeTile,
+        tile_w: f32,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let focused = self.home_focus == (row, col);
         if tile.info {
-            return self.home_info_tile(row, col, focused, cx);
+            return self.home_info_tile(row, col, focused, tile_w, cx);
         }
         let Some(ch) = self.channels.iter().find(|c| c.id == tile.channel_id) else {
             return div().into_any_element();
@@ -497,6 +487,7 @@ impl IptiviApp {
         let badge = channel_badge_color(&ch.name);
         let name = ch.name.clone();
         let digit = tile.digit;
+        let archive = ch.has_archive();
         let note = if tile.note.is_empty() { until } else { tile.note.clone() };
 
         let inner = div()
@@ -504,11 +495,11 @@ impl IptiviApp {
             .when(focused, |d| {
                 d.top(px(-LIFT))
                     .left(px(-LIFT))
-                    .w(px(TILE_W + 2.0 * LIFT))
+                    .w(px(tile_w + 2.0 * LIFT))
                     .h(px(TILE_H + 2.0 * LIFT))
                     .shadow_lg()
             })
-            .when(!focused, |d| d.top_0().left_0().w(px(TILE_W)).h(px(TILE_H)))
+            .when(!focused, |d| d.top_0().left_0().w(px(tile_w)).h(px(TILE_H)))
             .p_3()
             .rounded_2xl()
             .bg(if focused { rgb(0x24456F) } else { rgb(0x161D29) })
@@ -590,12 +581,34 @@ impl IptiviApp {
                     .child(
                         div()
                             .h(px(22.0))
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .text_base()
-                            .text_color(rgb(0xA8B5C7))
-                            .child(note),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .text_base()
+                                    .text_color(rgb(0xA8B5C7))
+                                    .child(note),
+                            )
+                            // own spot in the bottom row: never over the name, the digit or the programme
+                            .when(archive, |d| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_2()
+                                        .rounded_full()
+                                        .bg(rgb(0x059669))
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(rgb(0xFFFFFF))
+                                        .child("Архив"),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -613,7 +626,7 @@ impl IptiviApp {
             .id(("home-tile", row * 100 + col))
             .relative()
             .flex_shrink_0()
-            .w(px(TILE_W))
+            .w(px(tile_w))
             .h(px(TILE_H))
             .cursor_pointer()
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -693,12 +706,15 @@ impl IptiviApp {
                 let max_y = f32::from(self.home_scroll.max_offset().y);
                 let view_h = f32::from(self.home_scroll.bounds().size.height);
                 let can_scroll = max_y > 4.0 && view_h > 0.0;
+                let tile_w = home::grid_layout(self.last_win_w).1;
                 let scroller = div()
                     .id("home-scroll")
                     .track_scroll(&self.home_scroll)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .overflow_x_hidden()
+                    .min_w_0()
                     .pl_8()
                     .pr(px(64.0))
                     .pb_8()
@@ -754,7 +770,7 @@ impl IptiviApp {
                                         )
                                     }),
                             )
-                            .child(self.render_shelf(r, row, cx))
+                            .child(self.render_grid(r, row, tile_w, cx))
                     }));
                 // Scrollable content must look scrollable: a visible bar and a hint while more is below.
                 div()
@@ -1089,79 +1105,27 @@ fn scroll_to_pointer(h: &ScrollHandle, pointer_y: f32, track_h: f32, thumb_h: f3
 }
 
 impl IptiviApp {
-    /// One row of tiles that scrolls sideways. The next tile peeks in from the edge and big
-    /// round arrows (clickable) appear on the sides, as on Apple TV.
-    fn render_shelf(&self, r: usize, row: &HomeRow, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let Some(handle) = self.home_shelves.get(r) else {
-            return div().into_any_element();
-        };
-        let max_x = f32::from(handle.max_offset().x);
-        let off_x = -f32::from(handle.offset().x);
-        let page = (f32::from(handle.bounds().size.width) * 0.7).max(TILE_W);
-        let arrow = |label: &'static str, dx: f32, cx: &mut Context<Self>| {
-            let h = handle.clone();
-            div()
-                .absolute()
-                .top(px(TILE_H / 2.0 - 12.0))
-                .when(dx < 0.0, |d| d.left(px(2.0)))
-                .when(dx > 0.0, |d| d.right(px(2.0)))
-                .w(px(56.0))
-                .h(px(56.0))
-                .rounded_full()
-                .bg(rgb(0x2563EB))
-                .hover(|s| s.bg(rgb(0x3B82F6)))
-                .shadow_lg()
-                .block_mouse_except_scroll()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_2xl()
-                .font_weight(gpui::FontWeight::BOLD)
-                .text_color(rgb(0xFFFFFF))
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |_, _, _, cx| {
-                        cx.stop_propagation();
-                        scroll_x_by(&h, dx);
-                        cx.notify();
-                    }),
-                )
-                .child(label)
-        };
+    /// One section of tiles: a grid that wraps onto new lines by window width (no sideways
+    /// scrolling). The side padding leaves room for the lifted focused tile and its shadow.
+    fn render_grid(&self, r: usize, row: &HomeRow, tile_w: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         div()
-            .relative()
             .w_full()
             .min_w_0()
-            .overflow_hidden()
-            .child(
-                div()
-                    .id(("home-shelf", r))
-                    .track_scroll(handle)
-                    .w_full()
-                    .overflow_x_scroll()
-                    .flex()
-                    .gap_6()
-                    // room for the lifted focused tile and for the arrows' shadows
-                    .px(px(LIFT + 2.0))
-                    .py(px(LIFT + 2.0))
-                    .children(row.tiles.iter().enumerate().map(|(c, tile)| self.home_tile_view(r, c, tile, cx))),
-            )
-            .when(off_x > 4.0, |d| d.child(arrow("◀", -page, cx)))
-            .when(max_x > 4.0 && off_x < max_x - 4.0, |d| d.child(arrow("▶", page, cx)))
+            .overflow_x_hidden()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(home::GRID_GAP))
+            .px(px(LIFT + 2.0))
+            .py(px(LIFT + 2.0))
+            .children(row.tiles.iter().enumerate().map(|(c, tile)| self.home_tile_view(r, c, tile, tile_w, cx)))
             .into_any_element()
     }
 }
 
-fn scroll_x_by(h: &ScrollHandle, dx: f32) {
-    let max = f32::from(h.max_offset().x);
-    let target = (-f32::from(h.offset().x) + dx).clamp(0.0, max);
-    h.set_offset(gpui::point(px(-target), h.offset().y));
-}
-
 impl IptiviApp {
     /// The statistics tile: one fact at a time, a click shows the next one.
-    fn home_info_tile(&self, row: usize, col: usize, focused: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn home_info_tile(&self, row: usize, col: usize, focused: bool, tile_w: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         let n = self.home_facts.len().max(1);
         let day = (Self::now_ts() / 86_400) as usize;
         let fact = self.home_facts.get((day + self.home_fact_idx) % n);
@@ -1171,9 +1135,9 @@ impl IptiviApp {
         let inner = div()
             .absolute()
             .when(focused, |d| {
-                d.top(px(-LIFT)).left(px(-LIFT)).w(px(TILE_W + 2.0 * LIFT)).h(px(TILE_H + 2.0 * LIFT)).shadow_lg()
+                d.top(px(-LIFT)).left(px(-LIFT)).w(px(tile_w + 2.0 * LIFT)).h(px(TILE_H + 2.0 * LIFT)).shadow_lg()
             })
-            .when(!focused, |d| d.top_0().left_0().w(px(TILE_W)).h(px(TILE_H)))
+            .when(!focused, |d| d.top_0().left_0().w(px(tile_w)).h(px(TILE_H)))
             .p_4()
             .rounded_2xl()
             .bg(if focused { rgb(0x1D4ED8) } else { rgb(0x1E3A8A) })
@@ -1210,7 +1174,7 @@ impl IptiviApp {
             .id(("home-tile", row * 100 + col))
             .relative()
             .flex_shrink_0()
-            .w(px(TILE_W))
+            .w(px(tile_w))
             .h(px(TILE_H))
             .cursor_pointer()
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
