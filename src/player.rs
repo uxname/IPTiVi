@@ -19,6 +19,7 @@ use x11rb::rust_connection::RustConnection;
 pub struct X11VideoSurface {
     conn: RustConnection,
     child_win: u32,
+    cursor_hidden: Mutex<bool>,
     last_bounds: Mutex<Option<(i32, i32, u32, u32, bool, u32)>>,
 }
 
@@ -80,8 +81,26 @@ impl X11VideoSurface {
         Ok(Self {
             conn,
             child_win,
+            cursor_hidden: Mutex::new(false),
             last_bounds: Mutex::new(None),
         })
+    }
+
+    /// Hides or shows the mouse pointer (X11 XFixes, only for this program; gone when it exits).
+    pub fn set_cursor_hidden(&self, hide: bool) {
+        use x11rb::protocol::xfixes::{self, ConnectionExt as _};
+        let Ok(mut state) = self.cursor_hidden.lock() else { return };
+        if *state == hide {
+            return;
+        }
+        let _ = xfixes::query_version(&self.conn, 4, 0).map(|c| c.reply());
+        let _ = if hide {
+            self.conn.xfixes_hide_cursor(self.child_win)
+        } else {
+            self.conn.xfixes_show_cursor(self.child_win)
+        };
+        let _ = self.conn.flush();
+        *state = hide;
     }
 
     pub fn window_id(&self) -> i64 {

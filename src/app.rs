@@ -1,6 +1,7 @@
 mod archive;
 mod catalog_view;
 mod chrome;
+mod habits;
 mod home_view;
 mod phone_view;
 use catalog_view::{HINT, big_btn, choice_btn, settings_card};
@@ -35,7 +36,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
 };
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -182,6 +183,14 @@ pub struct IptiviApp {
     import_manual: bool,
     /// Catalog whose "delete" was pressed once (confirmed by a second press within 5 s).
     pending_delete: Option<(i64, i64)>,
+    pending_delete_name: String,
+    /// The first-run hint was shown and closed.
+    intro_seen: bool,
+    cursor_hidden: bool,
+    /// The provider's server did not answer the last check: no internet.
+    offline: bool,
+    net_probe: Arc<AtomicU8>,
+    last_net_check: std::time::Instant,
     /// A line in the settings screen: what went wrong or what is happening.
     settings_notice: Option<String>,
     phone_setup: Option<crate::phone_setup::PhoneSetup>,
@@ -230,6 +239,9 @@ impl IptiviApp {
             let cfg = home_view::HomeConfig::load(&guard);
             (chs, srcs, hidden, st, cfg, active)
         };
+
+        // Dev views must not be covered by the first-run hint.
+        let intro_seen = init_view.is_some() || db.lock().ok().and_then(|g| g.get_setting("intro_seen")).is_some();
 
         // Try creating an X11 child window for zero-copy libmpv embedding
         let x11_surface = Self::try_create_x11_surface(window);
@@ -369,6 +381,12 @@ impl IptiviApp {
             editing_catalog: None,
             import_manual: false,
             pending_delete: None,
+            pending_delete_name: String::new(),
+            intro_seen,
+            cursor_hidden: false,
+            offline: false,
+            net_probe: habits::new_probe(),
+            last_net_check: std::time::Instant::now() - Duration::from_secs(60),
             settings_notice: None,
             phone_setup: None,
             phone_qr: None,
@@ -458,11 +476,13 @@ impl IptiviApp {
                     app.track_watch();
                     let delete_expired = match app.pending_delete {
                         Some((_, until)) if until < Self::now_ts() => {
-                            app.pending_delete = None;
+                            app.commit_pending_delete();
                             true
                         }
                         _ => false,
                     };
+                    let net_changed = app.poll_net();
+                    app.sync_cursor();
                     let archive_ready = app.poll_archive_ready();
                     app.track_archive();
                     if app.active_view != ActiveView::Phone && app.phone_setup.is_some() {
@@ -539,6 +559,7 @@ impl IptiviApp {
                             .map(|m| m.playback_progress().1 > 1.0)
                             .unwrap_or(false);
                     if imported
+                        || net_changed
                         || delete_expired
                         || archive_ready
                         || phone_got
@@ -564,6 +585,12 @@ impl IptiviApp {
     }
 
     pub fn stop_player(&mut self) {
+        self.commit_pending_delete();
+        if self.cursor_hidden {
+            if let Some(s) = &self.x11_surface {
+                s.set_cursor_hidden(false);
+            }
+        }
         if let Some(m) = &self.mpv {
             m.stop();
         }
@@ -657,7 +684,7 @@ impl IptiviApp {
         let win_h = (win_h_logical * scale) as i32;
         let sidebar_logical = self.sidebar_px(win_w_logical);
         let sidebar_w = (sidebar_logical * scale) as i32;
-        let (vw, vh) = if self.active_view == ActiveView::EpgGrid && !self.fullscreen {
+        let (vw, vh) = if self.active_view == ActiveView::EpgGrid {
             // Must match the box drawn in render() for the guide screen.
             let (w, h) = Self::epg_video_size(win_w_logical, win_h_logical, sidebar_logical, self.ui_k);
             ((w * scale).max(1.0) as u32, (h * scale).max(1.0) as u32)
@@ -666,7 +693,7 @@ impl IptiviApp {
             ((win_w - sidebar_w).max(1) as u32, (win_h - bottom_h).max(1) as u32)
         };
         // In full screen the control bar is drawn over the picture while the controls are shown.
-        let clip = if self.fullscreen && self.osd_visible {
+        let clip = if self.fullscreen && self.osd_visible && self.active_view != ActiveView::EpgGrid {
             (self.bar_h() * scale) as u32
         } else {
             0
@@ -784,8 +811,10 @@ impl IptiviApp {
     fn osd_texts(&self, ch: &Channel) -> (String, String, String) {
         let mode_or_status = if let Some(h) = self.active_hint(Self::now_ts()) {
             h.to_string()
+        } else if self.offline {
+            "Нет интернета. Пробуем снова сами".to_string()
         } else if self.last_reconnecting {
-            "Нет связи, пробуем снова...".to_string()
+            "Канал не отвечает, пробуем снова...".to_string()
         } else if self.slow_wait() {
             "Долго нет данных. Проверьте интернет или выберите другой канал".to_string()
         } else if self.last_buffering {
@@ -1260,6 +1289,9 @@ impl IptiviApp {
                 if let Ok(guard) = self.db.lock() {
                     self.sources = guard.list_sources().unwrap_or_default();
                 }
+                if let Some((pid, _)) = self.pending_delete {
+                    self.sources.retain(|s| s.id != pid);
+                }
                 // Only the viewer's own load switches the catalog and goes to the dashboard;
                 // an automatic refresh must not move anybody away from what they are doing.
                 let loaded = self.m3u_input.trim().to_string();
@@ -1496,12 +1528,47 @@ impl IptiviApp {
         let value = self.field_ref(which).map(String::as_str).unwrap_or("");
         let focused = self.focused_input == *which;
         let shown = if mask { "•".repeat(value.chars().count()) } else { value.to_string() };
-        match (focused, value.is_empty()) {
-            (true, true) => format!("{}{placeholder}", textedit::CARET),
+        let text = match (focused, value.is_empty()) {
+            (true, true) => format!("{}{placeholder}", crate::textedit::CARET),
             (true, false) => textedit::with_caret(&shown, self.input_cursor),
             (false, true) => placeholder.to_string(),
             (false, false) => shown,
+        };
+        Self::fit_to_field(&text, ((self.last_win_w / self.ui_k - 700.0) / 10.5).max(20.0) as usize)
+    }
+
+    /// A line longer than the box must not run under the buttons: show the part around the caret
+    /// (or the start when there is no caret) with "…" where text is cut.
+    /// shortcut: the budget is an estimate from the window width; exact only with text measuring.
+    fn fit_to_field(text: &str, budget: usize) -> String {
+        let chars: Vec<char> = text.chars().collect();
+        if chars.len() <= budget {
+            return text.to_string();
         }
+        let caret = chars.iter().position(|&c| c == crate::textedit::CARET);
+        let (mut start, mut end) = match caret {
+            Some(c) => {
+                let s = (c + 1).saturating_sub(budget);
+                (s, (s + budget).min(chars.len()))
+            }
+            None => (0, budget),
+        };
+        let (cut_left, cut_right) = (start > 0, end < chars.len());
+        if cut_left {
+            start += 1;
+        }
+        if cut_right {
+            end -= 1;
+        }
+        let mut out = String::new();
+        if cut_left {
+            out.push('…');
+        }
+        out.extend(&chars[start..end]);
+        if cut_right {
+            out.push('…');
+        }
+        out
     }
 
     fn paste_into_focused(&mut self, raw: &str) {
@@ -1605,6 +1672,11 @@ impl IptiviApp {
             }
         }
 
+        if self.intro_visible() {
+            self.dismiss_intro();
+            cx.notify();
+            return;
+        }
         let key = event.keystroke.key.as_str();
         if self.fullscreen && self.active_view != ActiveView::Home {
             self.trigger_auto_osd(4);
@@ -1894,6 +1966,9 @@ impl Render for IptiviApp {
                     )
                 },
             )
+            .when_some(self.undo_bar(cx), |r, b| r.child(b))
+            .when_some(self.offline_bar(), |r, b| r.child(b))
+            .when(self.intro_visible(), |r| r.child(self.intro_overlay(cx)))
     }
 }
 
@@ -3496,6 +3571,8 @@ impl IptiviApp {
                             .border_color(if focused { rgb(0x38BDF8) } else { rgb(0x334155) })
                             .text_lg()
                             .text_color(if empty { rgb(0xA8B5C7) } else { rgb(0xF8FAFC) })
+                            .overflow_hidden()
+                            .whitespace_nowrap()
                             .cursor_text()
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -4098,6 +4175,28 @@ impl IptiviApp {
                                     }),
                                 ))
                             })
+                            .when((self.last_reconnecting || self.slow_wait()) && !compact, |d| {
+                                d.child(self.chip_btn(
+                                    "Другой канал",
+                                    true,
+                                    cx.listener(|t, _, _, cx| {
+                                        t.step_channel(1);
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
+                            .when(self.prev_channel_id.is_some() && !compact, |d| {
+                                d.child(self.chip_btn(
+                                    "Прошлый канал",
+                                    false,
+                                    cx.listener(|t, _, _, cx| {
+                                        if let Some(p) = t.prev_channel_id {
+                                            t.tune_channel_by_id(p);
+                                        }
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
                             .when(can_return_live, |d| {
                                 d.child(self.chip_btn(
                                     "В прямой эфир",
@@ -4580,6 +4679,14 @@ fn subtitle_fallback(status: &str, group: &str, name: &str) -> String {
 
 #[cfg(test)]
 mod app_tests {
+    #[test]
+    fn long_field_text_is_cut_around_caret() {
+        let long = format!("{}{}", "a".repeat(100), crate::textedit::CARET);
+        let out = super::IptiviApp::fit_to_field(&long, 30);
+        assert!(out.chars().count() <= 30 && out.starts_with('…') && out.contains(crate::textedit::CARET));
+        assert_eq!(super::IptiviApp::fit_to_field("short", 30), "short");
+    }
+
     use super::{est_lines, pct_encode, seek_amounts, subtitle_fallback, SeekState};
 
     #[test]

@@ -75,6 +75,9 @@ impl IptiviApp {
     pub(super) fn reload_channels(&mut self) {
         if let Ok(guard) = self.db.lock() {
             self.sources = guard.list_sources().unwrap_or_default();
+            if let Some((pid, _)) = self.pending_delete {
+                self.sources.retain(|s| s.id != pid);
+            }
             if self.active_catalog.is_none_or(|id| !self.sources.iter().any(|s| s.id == id)) {
                 self.active_catalog = self.sources.first().map(|s| s.id);
             }
@@ -147,44 +150,6 @@ impl IptiviApp {
         self.xmltv_input.clear();
         self.settings_notice = None;
     }
-
-    /// Deleting asks twice: the second press within 5 seconds really deletes.
-    pub(super) fn request_delete_catalog(&mut self, id: i64) {
-        let now = Self::now_ts();
-        if matches!(self.pending_delete, Some((pid, until)) if pid == id && until >= now) {
-            self.pending_delete = None;
-            if self.editing_catalog == Some(id) {
-                self.cancel_edit_catalog();
-            }
-            self.remove_catalog(id);
-        } else {
-            self.pending_delete = Some((id, now + 5));
-        }
-    }
-
-    pub(super) fn remove_catalog(&mut self, id: i64) {
-        let was_active = self.active_catalog == Some(id);
-        if was_active {
-            self.cancel_archive_search();
-        }
-        if let Ok(mut guard) = self.db.lock() {
-            if let Err(e) = guard.delete_catalog(id) {
-                self.status_msg = e;
-                return;
-            }
-        }
-        if was_active {
-            if let Some(m) = &self.mpv {
-                m.stop();
-            }
-            self.selected_channel_id = None;
-            self.watch_started = None;
-            self.active_catalog = None;
-        }
-        self.reload_channels();
-        self.status_msg = "Список удалён".to_string();
-    }
-
 
     /// Settings card: the lists of channels, "choose", "edit" and the two ways to add one.
     pub(super) fn render_catalogs_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {

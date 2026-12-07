@@ -99,9 +99,20 @@ impl IptiviApp {
     pub(super) fn open_home(&mut self) {
         self.home_notice = None;
         self.save_resume_now();
+        let from_watch = matches!(self.active_view, ActiveView::Player | ActiveView::EpgGrid);
         self.active_view = ActiveView::Home;
         self.refresh_epg_window();
         self.rebuild_home();
+        // Back from watching: the focus stands on the tile the viewer left, not on the first one.
+        if let (true, Some(id)) = (from_watch, self.selected_channel_id) {
+            let found = self.home_rows.iter().enumerate().find_map(|(r, row)| {
+                row.tiles.iter().position(|t| t.channel_id == id).map(|c| (r, c))
+            });
+            if let Some(pos) = found {
+                self.home_focus = pos;
+                self.home_scroll.scroll_to_item(pos.0);
+            }
+        }
     }
 
     /// Leaves the home screen without choosing a tile: back to what was playing,
