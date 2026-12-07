@@ -270,10 +270,15 @@ impl MpvEngine {
             init.set_option("msg-level", "all=error")?;
             init.set_option("osc", "no")?;
             init.set_option("osd-level", 0i64)?;
+            // Newer options may be missing in an older libmpv (the AppImage carries Debian 12's 0.35,
+            // where input-cursor-passthrough does not exist): skip them, never refuse to start.
+            // The video window is click-through by its own X11 input shape anyway.
+            for (name, value) in [("input-vo-keyboard", "no"), ("input-cursor", "no"), ("input-cursor-passthrough", "yes")] {
+                if init.set_option(name, value).is_err() {
+                    crate::logger::log_warn(&format!("libmpv has no option {name}, skipped"));
+                }
+            }
             init.set_option("input-default-bindings", "no")?;
-            init.set_option("input-vo-keyboard", "no")?;
-            init.set_option("input-cursor", "no")?;
-            init.set_option("input-cursor-passthrough", "yes")?;
             init.set_option("keep-open", "yes")?;
             init.set_option("cache", "yes")?;
             // Live buffer lives in RAM and is sized by the machine; disk cache stays off until Pause.
