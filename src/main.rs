@@ -157,6 +157,11 @@ fn main() {
                 "settings-all" => Some("settings-all"),
                 "home" => Some("home"),
                 "phone" => Some("phone"),
+                // Developer views: open a screen in a state that is hard to reach by hand.
+                "phone-done" => Some("phone-done"),
+                "phone-error" => Some("phone-error"),
+                "settings-groups" => Some("settings-groups"),
+                "settings-form" => Some("settings-form"),
                 _ => None,
             };
             i += 2;
