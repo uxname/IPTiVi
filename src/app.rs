@@ -537,7 +537,7 @@ impl IptiviApp {
 
     fn epg_video_height_logical(win_h: f32) -> f32 {
         let stage_h = (win_h - BOTTOM_BAR_H).max(200.0);
-        (stage_h * 0.38).clamp(180.0, 320.0)
+        (stage_h * 0.30).clamp(160.0, 300.0)
     }
 
     fn sync_video_bounds(&self, window: &Window) {
@@ -2693,7 +2693,7 @@ impl IptiviApp {
 
                 root.child(
                     div()
-                        .p_4()
+                        .p_3()
                         .rounded_xl()
                         .bg(rgb(0x111620))
                         .border_1()
@@ -2731,7 +2731,7 @@ impl IptiviApp {
                                             // screen; now it keeps a fixed height and scrolls.
                                             div()
                                                 .id("epg-description")
-                                                .max_h(px(if self.epg_is_expanded() { 44.0 } else { 96.0 }))
+                                                .max_h(px(if self.epg_is_expanded() { 44.0 } else { 40.0 }))
                                                 .overflow_y_scroll()
                                                 .text_sm()
                                                 .text_color(rgb(0x94A3B8))

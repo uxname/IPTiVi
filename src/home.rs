@@ -185,7 +185,7 @@ pub fn resume_sentence(pos_secs: i64) -> String {
 /// wide and fill the row exactly; 96 px go to side margins and the scroll bar, 24 px to the
 /// room for the lifted tile.
 pub const GRID_GAP: f32 = 24.0;
-const GRID_SIDE: f32 = 96.0 + 24.0;
+const GRID_SIDE: f32 = 96.0 + 24.0 + 52.0;
 
 pub fn grid_layout(win_w: f32) -> (usize, f32) {
     let width = (win_w - GRID_SIDE).max(260.0);

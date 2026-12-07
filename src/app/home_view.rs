@@ -722,12 +722,19 @@ impl IptiviApp {
                     .flex_col()
                     .gap_6()
                     .children(self.home_rows.iter().enumerate().map(|(r, row)| {
+                        let accent = row_accent(row.title);
                         div()
                             .w_full()
                             .min_w_0()
                             .flex()
                             .flex_col()
                             .gap_3()
+                            // Each shelf sits on its own softly tinted panel with an accent colour.
+                            .p_5()
+                            .rounded_3xl()
+                            .bg(gpui::rgba((accent << 8) | 0x12))
+                            .border_1()
+                            .border_color(gpui::rgba((accent << 8) | 0x30))
                             .child(
                                 div()
                                     .flex()
@@ -735,8 +742,16 @@ impl IptiviApp {
                                     .gap_4()
                                     .child(
                                         div()
+                                            .w(px(8.0))
+                                            .h(px(30.0))
+                                            .rounded_full()
+                                            .bg(rgb(accent)),
+                                    )
+                                    .child(
+                                        div()
                                             .text_2xl()
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(rgb(accent))
                                             .child(row.title),
                                     )
                                     .when(!row.hint.is_empty(), |d| {
@@ -1195,3 +1210,20 @@ impl IptiviApp {
     }
 }
 
+
+/// Accent colour of a home shelf: the shelves differ by colour, the tiles inside stay calm.
+fn row_accent(title: &str) -> u32 {
+    if title.starts_with("Продолжить") {
+        0x38BDF8
+    } else if title.starts_with("Избранное") {
+        0xFBBF24
+    } else if title.starts_with("Обычно") {
+        0xA78BFA
+    } else if title.starts_with("Чаще") {
+        0x34D399
+    } else if title.starts_with("Попробуйте") {
+        0xF472B6
+    } else {
+        0x94A3B8
+    }
+}
