@@ -1183,7 +1183,7 @@ impl IptiviApp {
             let xml_loc = src.xmltv_location.clone();
             let src_name = src.name.clone();
             self.last_auto_refresh_try = now;
-            logger::log_info(&format!("Auto-refreshing playlist: {m3u_loc}"));
+            logger::log_info(&format!("Auto-refreshing playlist: {}", logger::redact_url(&m3u_loc)));
             std::thread::spawn(move || {
                 let res = (|| -> Result<String, String> {
                     let mut idb = db

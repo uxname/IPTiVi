@@ -302,7 +302,7 @@ impl MpvEngine {
             let _ = mpv.set_property("demuxer-max-back-bytes", normal.1);
             let mut load_failed = mpv.command("loadfile", &[url.as_str(), "replace"]).is_err();
             if load_failed {
-                crate::logger::log_error(&format!("mpv loadfile error for {url}"));
+                crate::logger::log_error(&format!("mpv loadfile error for {}", crate::logger::redact_url(&url)));
             }
 
             // Reconnect monitor with exponential backoff (1s -> 2s -> 4s -> 8s -> 16s).
@@ -324,7 +324,8 @@ impl MpvEngine {
                 if lost && !paused {
                     reconnecting_flag.store(true, Ordering::SeqCst);
                     crate::logger::log_warn(&format!(
-                        "Stream lost ({url}), retry in {backoff_secs}s"
+                        "Stream lost ({}), retry in {backoff_secs}s",
+                        crate::logger::redact_url(&url)
                     ));
                     if !sleep_while_current(backoff_secs, &current_gen, generation) {
                         return;

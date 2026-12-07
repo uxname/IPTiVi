@@ -100,3 +100,31 @@ fn rotate(logger: &mut RotatingLogger) {
         logger.written = 0;
     }
 }
+
+/// An address safe for the log: only scheme and host. Provider addresses carry secret access keys
+/// in the path or the query, and a log file is exactly what people send in bug reports.
+pub fn redact_url(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+            // user:password@host -> host
+            let host = host.rsplit('@').next().unwrap_or("");
+            format!("{scheme}://{host}/…")
+        }
+        None => "(local file)".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_url;
+
+    #[test]
+    fn log_addresses_keep_only_the_host() {
+        assert_eq!(redact_url("http://tv.example.net/iptv/SECRETKEY/106/index.m3u8?t=1"), "http://tv.example.net/…");
+        assert_eq!(redact_url("https://user:pass@tv.example.org:8080/x.m3u?k=1"), "https://tv.example.org:8080/…");
+        assert_eq!(redact_url("/home/me/my list.m3u"), "(local file)");
+        assert!(!redact_url("http://h/secret?key=abc").contains("secret"));
+    }
+}
+
