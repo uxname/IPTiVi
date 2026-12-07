@@ -1121,9 +1121,9 @@ impl IptiviApp {
                 .justify_center()
                 .text_2xl()
                 .font_weight(gpui::FontWeight::BOLD)
-                .bg(if can { rgb(0x2563EB) } else { rgb(0x1B2434) })
+                .bg(if can { rgb(0x334155) } else { rgb(0x1B2434) })
                 .text_color(if can { rgb(0xFFFFFF) } else { rgb(0x475569) })
-                .when(can, |d| d.cursor_pointer().hover(|s| s.bg(rgb(0x3B82F6))))
+                .when(can, |d| d.cursor_pointer().hover(|s| s.bg(rgb(0x475569))))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |_, _, _, cx| {

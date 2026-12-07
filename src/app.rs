@@ -1199,7 +1199,7 @@ impl IptiviApp {
                 } else if self.active_view == ActiveView::Home {
                     self.rebuild_home();
                 }
-                self.home_notice = Some(format!("Готово. {}", self.status_msg));
+                self.home_notice = Some(format!("{IMPORT_OK} {}", self.status_msg));
                 self.settings_notice = Some(self.status_msg.clone());
                 if manual {
                     self.add_form_open = false;
@@ -1805,6 +1805,9 @@ impl Render for IptiviApp {
             )
     }
 }
+
+/// Start of the notice after a successful import (the phone screen tells success from failure by it).
+pub(crate) const IMPORT_OK: &str = "Готово.";
 
 fn channel_badge_color(name: &str) -> u32 {
     const PALETTE: [u32; 6] = [

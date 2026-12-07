@@ -74,11 +74,11 @@ impl IptiviApp {
     fn render_phone_result(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let loading = self.import_in_progress.load(std::sync::atomic::Ordering::SeqCst);
         let notice = self.home_notice.clone().unwrap_or_default();
-        let ok = notice.starts_with("Готово");
+        let ok = notice.starts_with(super::IMPORT_OK);
         let (mark, mark_bg, title, text) = if loading {
             ("…", rgb(0x1D4ED8), "Ссылка получена", "Загружаем каналы и телепрограмму. Это может занять минуту.".to_string())
         } else if ok {
-            ("✓", rgb(0x059669), "Список добавлен", notice.trim_start_matches("Готово.").trim().to_string())
+            ("✓", rgb(0x059669), "Список добавлен", notice.trim_start_matches(super::IMPORT_OK).trim().to_string())
         } else {
             ("!", rgb(0xB91C1C), "Не получилось", notice)
         };
