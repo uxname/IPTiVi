@@ -181,6 +181,58 @@ pub fn resume_sentence(pos_secs: i64) -> String {
     format!("Вы остановились на {}-й минуте", pos_secs.max(0) / 60 + 1)
 }
 
+/// Tile grid of the home screen: (columns, tile width) for a window width. Tiles are 260-340 px
+/// wide and fill the row exactly; 96 px go to side margins and the scroll bar, 24 px to the
+/// room for the lifted tile.
+pub const GRID_GAP: f32 = 24.0;
+const GRID_SIDE: f32 = 96.0 + 24.0;
+
+pub fn grid_layout(win_w: f32) -> (usize, f32) {
+    let width = (win_w - GRID_SIDE).max(260.0);
+    let mut cols = (((width + GRID_GAP) / (260.0 + GRID_GAP)).floor() as usize).max(1);
+    let tile = |c: usize| (width - (c - 1) as f32 * GRID_GAP) / c as f32;
+    // fewer columns would make tiles too wide: take one more if tiles stay wide enough
+    if tile(cols) > 340.0 && tile(cols + 1) >= 260.0 {
+        cols += 1;
+    }
+    (cols, tile(cols).min(340.0))
+}
+
+/// Moves the focus over sections of tiles laid out as grids of `cols` columns.
+/// Left/right walk along the tiles, up/down walk by rows; at the edge of a section the focus
+/// goes to the neighbouring non-empty section; at the very edge it stays.
+pub fn move_focus(sections: &[usize], cols: usize, focus: (usize, usize), key: &str) -> (usize, usize) {
+    let cols = cols.max(1);
+    let Some(last) = sections.iter().rposition(|&n| n > 0) else {
+        return (0, 0);
+    };
+    let s = focus.0.min(last);
+    let len = sections[s];
+    if len == 0 {
+        return (sections.iter().position(|&n| n > 0).unwrap_or(0), 0);
+    }
+    let i = focus.1.min(len - 1);
+    let prev = || (0..s).rev().find(|&k| sections[k] > 0);
+    let next = || (s + 1..sections.len()).find(|&k| sections[k] > 0);
+    let col = i % cols;
+    match key {
+        "left" if i > 0 => (s, i - 1),
+        "left" => prev().map_or((s, i), |p| (p, sections[p] - 1)),
+        "right" if i + 1 < len => (s, i + 1),
+        "right" => next().map_or((s, i), |n| (n, 0)),
+        "up" if i >= cols => (s, i - cols),
+        "up" => prev().map_or((s, i), |p| {
+            let n = sections[p];
+            (p, ((n - 1) / cols * cols + col).min(n - 1))
+        }),
+        "down" if i + cols < len => (s, i + cols),
+        // the last row is shorter than the column: go to its last tile
+        "down" if i / cols < (len - 1) / cols => (s, len - 1),
+        "down" => next().map_or((s, i), |n| (n, col.min(sections[n] - 1))),
+        _ => (s, i),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,5 +314,48 @@ mod tests {
         assert_eq!(only[0].body, "5 каналов");
         assert!(facts(&[], now, tz, &name, 0, 0).is_empty());
     }
-}
 
+    #[test]
+    fn grid_fills_width() {
+        for w in [800.0f32, 1000.0, 1280.0, 1600.0, 1920.0, 2560.0] {
+            let (cols, t) = grid_layout(w);
+            assert!((260.0..=340.0).contains(&t), "{w}: {t}");
+            let used = cols as f32 * t + (cols - 1) as f32 * GRID_GAP + GRID_SIDE;
+            assert!(used <= w + 0.01, "{w}");
+        }
+        assert_eq!(grid_layout(100.0).0, 1);
+    }
+
+    #[test]
+    fn focus_moves_in_sections() {
+        let s = [5, 0, 2, 7];
+        // 3 columns: section 0 has rows [0 1 2] [3 4]
+        assert_eq!(move_focus(&s, 3, (0, 0), "left"), (0, 0));
+        assert_eq!(move_focus(&s, 3, (0, 1), "right"), (0, 2));
+        assert_eq!(move_focus(&s, 3, (0, 4), "right"), (2, 0)); // empty section skipped
+        assert_eq!(move_focus(&s, 3, (2, 0), "left"), (0, 4));
+        assert_eq!(move_focus(&s, 3, (0, 0), "down"), (0, 3));
+        assert_eq!(move_focus(&s, 3, (0, 2), "down"), (0, 4)); // short last row
+        assert_eq!(move_focus(&s, 3, (0, 4), "down"), (2, 1)); // same column in next section
+        assert_eq!(move_focus(&s, 3, (0, 3), "down"), (2, 0));
+        assert_eq!(move_focus(&s, 3, (2, 1), "up"), (0, 4));
+        assert_eq!(move_focus(&s, 3, (3, 4), "up"), (3, 1));
+        assert_eq!(move_focus(&s, 3, (3, 1), "up"), (2, 1));
+        assert_eq!(move_focus(&s, 3, (3, 6), "down"), (3, 6)); // bottom edge
+        assert_eq!(move_focus(&s, 3, (0, 1), "up"), (0, 1)); // top edge
+    }
+
+    #[test]
+    fn focus_single_column_and_empty() {
+        let s = [2, 3];
+        assert_eq!(move_focus(&s, 1, (0, 0), "down"), (0, 1));
+        assert_eq!(move_focus(&s, 1, (0, 1), "down"), (1, 0));
+        assert_eq!(move_focus(&s, 1, (1, 0), "up"), (0, 1));
+        assert_eq!(move_focus(&s, 1, (1, 2), "right"), (1, 2));
+        assert_eq!(move_focus(&s, 0, (0, 0), "down"), (0, 1)); // zero columns treated as one
+        assert_eq!(move_focus(&[], 3, (4, 4), "down"), (0, 0));
+        assert_eq!(move_focus(&[0, 0], 3, (1, 1), "left"), (0, 0));
+        assert_eq!(move_focus(&[0, 4], 3, (0, 0), "right"), (1, 0)); // focus on empty section
+        assert_eq!(move_focus(&[3], 3, (9, 9), "left"), (0, 1)); // out of range is clamped
+    }
+}

@@ -155,7 +155,6 @@ pub struct IptiviApp {
     add_form_open: bool,
     home_fact_idx: usize,
     home_scroll: ScrollHandle,
-    home_shelves: Vec<ScrollHandle>,
     /// What is being watched now (counted in the statistics after two minutes).
     watch_started: Option<home_view::WatchSession>,
     logos_dirty: Arc<AtomicBool>,
@@ -339,7 +338,6 @@ impl IptiviApp {
                 .map(|d| d.as_nanos() as u64)
                 .unwrap_or(1),
             home_scroll: ScrollHandle::new(),
-            home_shelves: Vec::new(),
             watch_started: None,
             logos_dirty: Arc::new(AtomicBool::new(false)),
             last_epg_refresh_ts: 0,
