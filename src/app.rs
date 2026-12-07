@@ -6,6 +6,8 @@ mod phone_view;
 
 /// Height of the player bar: timeline row + status/buttons row + transport row.
 const BOTTOM_BAR_H: f32 = 150.0;
+/// Height of one channel row in the left list (the same for all rows); the card is 8 px shorter.
+const CHANNEL_ROW_H: f32 = 120.0;
 
 use crate::catchup::{build_catchup_url, build_catchup_url_at};
 use crate::db::Database;
@@ -805,7 +807,8 @@ impl IptiviApp {
                 let _ = cache.fetch_and_cache(&logo_url);
             });
         }
-        self.status_msg = format!("Канал: {}", ch.name);
+        // The name is already shown in the bar; a stale message must not linger either.
+        self.status_msg.clear();
     }
 
     fn step_channel(&mut self, delta: isize) {
@@ -1851,9 +1854,9 @@ impl IptiviApp {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_xl()
                                     .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(rgb(0xE2E8F0))
+                                    .text_color(rgb(0xF1F5F9))
                                     .child(if self.show_group_picker {
                                         "Группы каналов".to_string()
                                     } else if is_fav_tab {
@@ -1877,8 +1880,8 @@ impl IptiviApp {
                                             .bg(rgb(0x1B2332))
                                             .border_1()
                                             .border_color(rgb(0x273244))
-                                            .text_sm()
-                                            .text_color(rgb(0xA8B5C7))
+                                            .text_base()
+                                            .text_color(rgb(0xCBD5E1))
                                             .child(format!("{filtered_count}")),
                                     ),
                             ),
@@ -1890,7 +1893,7 @@ impl IptiviApp {
                             .child(
                                 div()
                                     .px_3()
-                                    .py_2()
+                                    .py_2p5()
                                     .rounded_xl()
                                     .bg(rgb(0x0B0E14))
                                     .border_1()
@@ -1913,7 +1916,7 @@ impl IptiviApp {
                                     .child(
                                         svg()
                                             .data(icons::SEARCH)
-                                            .size(px(16.0))
+                                            .size(px(20.0))
                                             .text_color(rgb(0x64748B)),
                                     )
                                     .child(
@@ -1921,7 +1924,7 @@ impl IptiviApp {
                                             .flex_1()
                                             .min_w_0()
                                             .overflow_hidden()
-                                            .text_sm()
+                                            .text_base()
                                             .text_color(if self.search_query.is_empty() {
                                                 rgb(0x64748B)
                                             } else {
@@ -1974,7 +1977,7 @@ impl IptiviApp {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .text_xs()
+                                .text_base()
                                 .child(
                                     div()
                                         .flex_1()
@@ -2066,7 +2069,7 @@ impl IptiviApp {
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_base()
                                             .text_color(rgb(0x94A3B8))
                                             .child(format!("{count}")),
                                     )
@@ -2128,16 +2131,10 @@ impl IptiviApp {
                                         let is_sel = this.selected_channel_id == Some(ch_id);
                                         let (now_p, _, pct) = this.current_and_next(ch);
                                         let has_epg = now_p.is_some();
-                                        // The "has an archive" mark lives in the second line so the channel's
-                                        // name keeps the whole first line.
+                                        let has_arch = ch.has_archive();
                                         let subtitle = now_p
                                             .map(|p| p.title.clone())
                                             .unwrap_or_else(|| ch.group_title.clone());
-                                        let subtitle = if ch.has_archive() {
-                                            format!("Архив · {subtitle}")
-                                        } else {
-                                            subtitle
-                                        };
                                         let initials = this
                                             .cached_initials
                                             .get(idx)
@@ -2150,14 +2147,17 @@ impl IptiviApp {
                                         };
                                         let badge_bg = channel_badge_color(&ch.name);
                                         let fill_w = (pct as f32 / 100.0).clamp(0.03, 1.0);
+                                        let logo_px = if compact_list { 44.0 } else { 56.0 };
 
+                                        // Same height for every row (uniform_list); the card is the row minus a gap.
                                         div()
-                                            .h(px(88.0))
+                                            .h(px(CHANNEL_ROW_H))
                                             .pb_2()
                                             .child(
                                                 div()
                                                     .h_full()
-                                                    .px_3p5()
+                                                    .pl_2p5()
+                                                    .pr_1()
                                                     .rounded_xl()
                                                     .cursor_pointer()
                                                     .bg(if is_sel {
@@ -2165,8 +2165,9 @@ impl IptiviApp {
                                                     } else {
                                                         rgb(0x161D29)
                                                     })
-                                                    .hover(|s| s.bg(rgb(0x1E293B)))
-                                                    .border_1()
+                                                    // The focus ring: bright for the chosen channel, softer under the pointer.
+                                                    .hover(|s| s.bg(rgb(0x1E293B)).border_color(rgb(0x7DD3FC)))
+                                                    .border_2()
                                                     .border_color(if is_sel {
                                                         rgb(0x38BDF8)
                                                     } else {
@@ -2174,7 +2175,7 @@ impl IptiviApp {
                                                     })
                                                     .flex()
                                                     .items_center()
-                                                    .gap_3()
+                                                    .gap_2p5()
                                                     .on_mouse_down(
                                                         MouseButton::Left,
                                                         cx.listener(move |this, _, _, cx| {
@@ -2185,8 +2186,9 @@ impl IptiviApp {
                                                     )
                                                     .child(
                                                         div()
-                                                            .w(px(if compact_list { 38.0 } else { 48.0 }))
-                                                            .h(px(if compact_list { 38.0 } else { 48.0 }))
+                                                            .flex_shrink_0()
+                                                            .w(px(logo_px))
+                                                            .h(px(logo_px))
                                                             .rounded_lg()
                                                             .overflow_hidden()
                                                             .bg(if logo_path.is_some() {
@@ -2197,7 +2199,7 @@ impl IptiviApp {
                                                             .flex()
                                                             .items_center()
                                                             .justify_center()
-                                                            .text_base()
+                                                            .text_lg()
                                                             .font_weight(gpui::FontWeight::BOLD)
                                                             .text_color(rgb(0xFFFFFF))
                                                             .child(if let Some(p) = logo_path {
@@ -2218,35 +2220,28 @@ impl IptiviApp {
                                                             .flex()
                                                             .flex_col()
                                                             .justify_center()
-                                                            .gap_1()
+                                                            .gap_0p5()
+                                                            // Name may take two lines instead of "BBC H...".
                                                             .child(
                                                                 div()
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .gap_1p5()
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_1()
-                                                                            .min_w_0()
-                                                                            .whitespace_nowrap()
-                                                                            .text_ellipsis()
-                                                                            .overflow_hidden()
-                                                                            .when(compact_list, |d| d.text_base())
-                                                                            .when(!compact_list, |d| d.text_lg())
-                                                                            .font_weight(if is_sel {
-                                                                                gpui::FontWeight::BOLD
-                                                                            } else {
-                                                                                gpui::FontWeight::SEMIBOLD
-                                                                            })
-                                                                            .child(ch.name.clone()),
-                                                                    )
+                                                                    .overflow_hidden()
+                                                                    .line_clamp(2)
+                                                                    .when(compact_list, |d| d.text_base())
+                                                                    .when(!compact_list, |d| d.text_lg())
+                                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                                    .text_color(if is_sel {
+                                                                        rgb(0xFFFFFF)
+                                                                    } else {
+                                                                        rgb(0xF1F5F9)
+                                                                    })
+                                                                    .child(ch.name.clone()),
                                                             )
                                                             .child(
                                                                 div()
                                                                     .whitespace_nowrap()
                                                                     .text_ellipsis()
                                                                     .overflow_hidden()
-                                                                    .text_sm()
+                                                                    .text_base()
                                                                     .text_color(if is_sel {
                                                                         rgb(0xBAE6FD)
                                                                     } else {
@@ -2254,27 +2249,56 @@ impl IptiviApp {
                                                                     })
                                                                     .child(subtitle),
                                                             )
-                                                            .when(has_epg, |d| {
-                                                                d.child(
-                                                                    div()
-                                                                        .h(px(4.0))
-                                                                        .w_full()
-                                                                        .rounded_full()
-                                                                        .bg(rgb(0x0B0E14))
-                                                                        .child(
+                                                            // Third line: progress bar and the green "Архив" mark.
+                                                            .child(
+                                                                div()
+                                                                    .h(px(22.0))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap_2()
+                                                                    .when(has_epg, |d| {
+                                                                        d.child(
                                                                             div()
-                                                                                .h_full()
-                                                                                .w(relative(fill_w))
+                                                                                .flex_1()
+                                                                                .min_w_0()
+                                                                                .h(px(4.0))
                                                                                 .rounded_full()
-                                                                                .bg(rgb(0x38BDF8)),
-                                                                        ),
-                                                                )
-                                                            }),
+                                                                                .bg(rgb(0x0B0E14))
+                                                                                .child(
+                                                                                    div()
+                                                                                        .h_full()
+                                                                                        .w(relative(fill_w))
+                                                                                        .rounded_full()
+                                                                                        .bg(rgb(0x38BDF8)),
+                                                                                ),
+                                                                        )
+                                                                    })
+                                                                    .when(has_arch, |d| {
+                                                                        d.child(
+                                                                            div()
+                                                                                .flex_shrink_0()
+                                                                                .h(px(22.0))
+                                                                                .px_2()
+                                                                                .rounded_full()
+                                                                                .bg(rgb(0x064E3B))
+                                                                                .border_1()
+                                                                                .border_color(rgb(0x10B981))
+                                                                                .flex()
+                                                                                .items_center()
+                                                                                .whitespace_nowrap()
+                                                                                .text_sm()
+                                                                                .font_weight(gpui::FontWeight::BOLD)
+                                                                                .text_color(rgb(0x6EE7B7))
+                                                                                .child("Архив"),
+                                                                        )
+                                                                    }),
+                                                            ),
                                                     )
                                                     .child(
                                                         div()
-                                                            .w(px(40.0))
-                                                            .h(px(40.0))
+                                                            .flex_shrink_0()
+                                                            .w(px(44.0))
+                                                            .h(px(44.0))
                                                             .rounded_full()
                                                             .flex()
                                                             .items_center()
@@ -2295,11 +2319,11 @@ impl IptiviApp {
                                                                     } else {
                                                                         icons::STAR_OUTLINE
                                                                     })
-                                                                    .size(px(20.0))
+                                                                    .size(px(24.0))
                                                                     .text_color(if ch.is_favorite {
                                                                         rgb(0xF59E0B)
                                                                     } else {
-                                                                        rgb(0x64748B)
+                                                                        rgb(0x94A3B8)
                                                                     }),
                                                             ),
                                                     ),
@@ -3700,12 +3724,11 @@ impl IptiviApp {
                     p.title
                 )
             })
-            .unwrap_or_else(|| self.status_msg.clone());
-        let now_str = if self.paused {
-            format!("ПАУЗА  •  {base_now}")
-        } else {
-            base_now
-        };
+            .unwrap_or_else(|| match selected {
+                Some(c) => subtitle_fallback(&self.status_msg, &c.group_title, &c.name),
+                None => self.status_msg.clone(),
+            });
+        let now_str = join_parts(&[if self.paused { "ПАУЗА" } else { "" }, &base_now]);
         let next_str = next_p
             .map(|p| format!("Далее: {}", p.title))
             .unwrap_or_default();
@@ -3836,6 +3859,7 @@ impl IptiviApp {
         let compact = win_w < 900.0;
         let hide_info = win_w < 840.0;
         let can_return_live = self.is_playing_archive || self.paused;
+        let (can_back, can_forward) = seek_controls(self.is_playing_archive, self.paused, has_arch);
         let hint_now = self.active_hint(now_wall_ts).map(|h| h.to_string());
         // How far behind the live broadcast the picture is: for an archive it is the wall clock
         // minus the moment being shown; while paused it is the amount already buffered.
@@ -4085,14 +4109,16 @@ impl IptiviApp {
                                     }),
                                 ))
                             })
-                            .child(self.chip_btn(
-                                if compact { "С начала" } else { "С начала передачи" },
-                                false,
-                                cx.listener(|t, _, _, cx| {
-                                    t.restart_programme();
-                                    cx.notify();
-                                }),
-                            ))
+                            .when(can_back, |d| {
+                                d.child(self.chip_btn(
+                                    if compact { "С начала" } else { "С начала передачи" },
+                                    false,
+                                    cx.listener(|t, _, _, cx| {
+                                        t.restart_programme();
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
                             .when(can_return_live, |d| {
                                 d.child(self.chip_btn(
                                     "В прямой эфир",
@@ -4150,11 +4176,11 @@ impl IptiviApp {
                                         .child(if let Some(h) = hint_now.clone() {
                                             h
                                         } else if self.is_playing_archive {
-                                            format!("АРХИВ  •  {now_str}")
-                                        } else if next_str.is_empty() {
+                                            join_parts(&["АРХИВ", &now_str])
+                                        } else if win_w < 1100.0 {
                                             now_str
                                         } else {
-                                            if win_w < 1100.0 { now_str } else { format!("{now_str}  •  {next_str}") }
+                                            join_parts(&[&now_str, &next_str])
                                         }),
                                 ),
                         )
@@ -4178,15 +4204,17 @@ impl IptiviApp {
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .child(self.seek_btn(
-                                        icons::REWIND_15,
-                                        if compact { "" } else { "Назад 15 с" },
-                                        false,
-                                        cx.listener(|t, _, _, cx| {
-                                            t.seek_back(15);
-                                            cx.notify();
-                                        }),
-                                    ))
+                                    .when(can_back, |d| {
+                                        d.child(self.seek_btn(
+                                            icons::REWIND_15,
+                                            if compact { "" } else { "Назад 15 с" },
+                                            false,
+                                            cx.listener(|t, _, _, cx| {
+                                                t.seek_back(15);
+                                                cx.notify();
+                                            }),
+                                        ))
+                                    })
                                     .child(
                                         // Glowing primary circular Play/Pause button
                                         div()
@@ -4221,10 +4249,10 @@ impl IptiviApp {
                                                     .text_color(rgb(0xFFFFFF)),
                                             ),
                                     )
-                                    .when(self.is_playing_archive || self.paused, |d| d.child(self.seek_btn(
+                                    .when(can_forward, |d| d.child(self.seek_btn(
                                         icons::FORWARD_15,
                                         if compact { "" } else { "Вперёд 15 с" },
-                                        !(self.is_playing_archive || self.paused),
+                                        false,
                                         cx.listener(|t, _, _, cx| {
                                             t.seek_forward(15);
                                             cx.notify();
@@ -4549,9 +4577,58 @@ fn pct_encode(s: &str) -> String {
         .collect()
 }
 
+/// Which rewind buttons make sense: (back, forward). Back needs an archive, an archive stream or a pause;
+/// forward only exists while we are behind the live picture.
+fn seek_controls(playing_archive: bool, paused: bool, channel_has_archive: bool) -> (bool, bool) {
+    let behind = playing_archive || paused;
+    (behind || channel_has_archive, behind)
+}
+
+/// Joins the non-empty parts with a bullet ("ПАУЗА  •  Сейчас ...").
+fn join_parts(parts: &[&str]) -> String {
+    parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join("  •  ")
+}
+
+/// Second line of the player bar when the guide has nothing: the status text, else the group.
+/// Never repeats the channel's name (it is already the first line).
+fn subtitle_fallback(status: &str, group: &str, name: &str) -> String {
+    let same = |t: &str| t.trim().is_empty() || t.trim() == name || t.contains(name);
+    if !same(status) {
+        status.to_string()
+    } else if !same(group) {
+        group.to_string()
+    } else {
+        String::new()
+    }
+}
+
 #[cfg(test)]
 mod app_tests {
-    use super::pct_encode;
+    use super::{join_parts, pct_encode, seek_controls, subtitle_fallback};
+
+    #[test]
+    fn rewind_buttons_follow_the_rules() {
+        assert_eq!(seek_controls(false, false, false), (false, false)); // live, no archive
+        assert_eq!(seek_controls(false, false, true), (true, false)); // live, archive
+        assert_eq!(seek_controls(false, true, false), (true, true)); // pause
+        assert_eq!(seek_controls(true, false, false), (true, true)); // archive playing
+        assert_eq!(seek_controls(true, true, true), (true, true));
+    }
+
+    #[test]
+    fn second_line_never_repeats_the_name() {
+        assert_eq!(subtitle_fallback("Канал: Первый", "Новости", "Первый"), "Новости");
+        assert_eq!(subtitle_fallback("", "Первый", "Первый"), "");
+        assert_eq!(subtitle_fallback("Пауза: можно перемотать назад", "Новости", "Первый"), "Пауза: можно перемотать назад");
+        assert_eq!(subtitle_fallback("  ", "", "Первый"), "");
+    }
+
+    #[test]
+    fn bullet_join_skips_empty_parts() {
+        assert_eq!(join_parts(&["ПАУЗА", ""]), "ПАУЗА");
+        assert_eq!(join_parts(&["", "A", "B"]), "A  •  B");
+        assert_eq!(join_parts(&["", ""]), "");
+    }
 
     #[test]
     fn passwords_with_special_characters_are_encoded() {
