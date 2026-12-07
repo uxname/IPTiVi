@@ -1816,7 +1816,7 @@ impl IptiviApp {
                     .w(px(rail_w))
                     .h_full()
                     .py_3()
-                    .px_1p5()
+                    .px_0p5()
                     .bg(rgb(0x0D1119))
                     .border_r_1()
                     .border_color(rgb(0x1F2735))
@@ -4236,7 +4236,7 @@ impl IptiviApp {
                                             h
                                         } else if self.is_playing_archive {
                                             join_parts(&["АРХИВ", &now_str])
-                                        } else if win_w < 1100.0 {
+                                        } else if win_w < 1500.0 {
                                             now_str
                                         } else {
                                             join_parts(&[&now_str, &next_str])
