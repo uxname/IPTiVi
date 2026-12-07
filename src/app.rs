@@ -3388,14 +3388,7 @@ impl IptiviApp {
                 "Обычно не нужна: программа приходит вместе со списком",
                 cx,
             ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(div().text_lg().text_color(rgb(0xE2E8F0)).child("Название списка (необязательно)"))
-                    .child(self.input_field(&self.catalog_name_input, "Например: Дом", FocusedInput::CatalogName, cx)),
-            )
+            .child(self.link_field("Название списка (необязательно)", FocusedInput::CatalogName, "Например: Дом", cx))
             .child(
                 div().flex().child(big_btn(
                     if self.xtream_open { "Скрыть вход по логину и паролю" } else { "Провайдер дал логин и пароль?" },
