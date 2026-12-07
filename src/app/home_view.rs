@@ -3,15 +3,18 @@
 //! The statistics rules live in `crate::home` (pure, tested); this file connects them to the UI.
 
 use super::*;
-use crate::home::{self, KEEP_DAYS, MIN_WATCH_SECS};
+use crate::home::{self, Shelf, KEEP_DAYS, MIN_WATCH_SECS};
 use crate::models::ResumeEntry;
 use chrono::Timelike;
 
-const TILE_H: f32 = 200.0;
 const ROW_LEN: usize = 10;
 const FAVORITES_LEN: usize = 14;
-/// Focused tile grows by this much on every side (the lift effect of tvOS).
-const LIFT: f32 = 10.0;
+/// Focused tile grows by this share of its size on every side (about 7 % in all: the tvOS lift).
+const LIFT: f32 = 0.035;
+/// Room around a grid for the lifted tile and its shadow.
+const GRID_PAD: f32 = 12.0;
+/// Captions inside tiles: light enough to read from the sofa.
+const CAPTION: u32 = 0xC0C8D2;
 
 /// What the viewer chose to see on the home screen (all kept on this device).
 #[derive(Clone)]
@@ -63,7 +66,7 @@ pub(super) struct HomeTile {
     channel_id: i64,
     /// An information tile (statistics), not a channel.
     info: bool,
-    /// Small caption on the tile ("You stopped at minute 23", "Just started").
+    /// Caption on the tile ("Осталось 38 мин", "12 раз", "Только что началась").
     note: String,
     resume: Option<ResumeEntry>,
     /// Number key that opens this tile (favorites 1-9).
@@ -71,8 +74,9 @@ pub(super) struct HomeTile {
 }
 
 pub(super) struct HomeRow {
-    title: &'static str,
-    /// Short gray explanation next to the title.
+    kind: Shelf,
+    title: String,
+    /// Short explanation shown under the tiles (never next to the title).
     hint: &'static str,
     tiles: Vec<HomeTile>,
     /// Row has a "Show others" button (the random row).
@@ -135,19 +139,21 @@ impl IptiviApp {
             let mut tiles = Vec::new();
             if let Some(ch) = self.selected_channel_id.and_then(|id| self.channels.iter().find(|c| c.id == id)) {
                 let mut t = Self::tile(ch.id);
-                t.note = "Продолжить".to_string();
+                if let (Some(p), _, _) = self.current_and_next(ch) {
+                    t.note = home::left_words(p.end_ts + ch.tvg_shift_hours as i64 * 3600 - now);
+                }
                 tiles.push(t);
             }
             for r in resumes {
                 if let Some(ch) = by_url.get(r.channel_url.as_str()) {
                     let mut t = Self::tile(ch.id);
-                    t.note = home::resume_sentence(r.pos_secs);
+                    t.note = home::left_words(r.prog_end - r.prog_start - r.pos_secs);
                     t.resume = Some(r);
                     tiles.push(t);
                 }
             }
             if !tiles.is_empty() {
-                rows.push(HomeRow { title: "Продолжить", hint: "", tiles, reshuffle: false });
+                rows.push(HomeRow { kind: Shelf::Resume, title: "Продолжить".into(), hint: "", tiles, reshuffle: false });
             }
         }
 
@@ -166,7 +172,7 @@ impl IptiviApp {
                 })
                 .collect();
             if !tiles.is_empty() {
-                rows.push(HomeRow { title: "Избранное", hint: "Цифра на клавиатуре сразу открывает канал", tiles, reshuffle: false });
+                rows.push(HomeRow { kind: Shelf::Favorites, title: "Избранное".into(), hint: "Цифра на клавиатуре сразу включает канал", tiles, reshuffle: false });
             }
         }
 
@@ -182,16 +188,25 @@ impl IptiviApp {
             let urls = home::top_urls(&home::typical_scores(&log, now, hour), ROW_LEN);
             let tiles = tiles_for(urls, &mut shown);
             if !tiles.is_empty() {
-                rows.push(HomeRow { title: "Обычно в это время вы смотрите", hint: "", tiles, reshuffle: false });
+                rows.push(HomeRow { kind: Shelf::Typical, title: format!("В {hour}:00 вы обычно смотрите"), hint: "", tiles, reshuffle: false });
             }
         }
 
         let frequent_urls = home::top_urls(&home::frequent_scores(&log, now), ROW_LEN + 4);
         if cfg.frequent && cfg.stats {
             let tiles = tiles_for(frequent_urls.clone(), &mut shown);
-            let tiles: Vec<HomeTile> = tiles.into_iter().take(ROW_LEN).collect();
+            let url_of: HashMap<i64, &str> = self.channels.iter().map(|c| (c.id, c.url.as_str())).collect();
+            let tiles: Vec<HomeTile> = tiles
+                .into_iter()
+                .take(ROW_LEN)
+                .map(|mut t| {
+                    let url = url_of.get(&t.channel_id).copied().unwrap_or("");
+                    t.note = home::times_words(log.iter().filter(|w| w.0 == url).count());
+                    t
+                })
+                .collect();
             if !tiles.is_empty() {
-                rows.push(HomeRow { title: "Чаще всего вы смотрите", hint: "", tiles, reshuffle: false });
+                rows.push(HomeRow { kind: Shelf::Frequent, title: "Чаще всего вы смотрите".into(), hint: "", tiles, reshuffle: false });
             }
         }
 
@@ -233,7 +248,7 @@ impl IptiviApp {
                 })
                 .collect();
             if !tiles.is_empty() {
-                rows.push(HomeRow { title: "Попробуйте новое", hint: "Каналы, которые вы ещё не смотрели", tiles, reshuffle: true });
+                rows.push(HomeRow { kind: Shelf::New, title: "Попробуйте новое".into(), hint: "Каналы, которые вы ещё не смотрели", tiles, reshuffle: true });
             }
         }
 
@@ -249,10 +264,8 @@ impl IptiviApp {
         if cfg.facts && !self.home_facts.is_empty() {
             let mut info = Self::tile(0);
             info.info = true;
-            match rows.first_mut() {
-                Some(first) => first.tiles.insert(first.tiles.len().min(1), info),
-                None => rows.push(HomeRow { title: "Для вас", hint: "", tiles: vec![info], reshuffle: false }),
-            }
+            // a calm block of its own at the end: facts are not channels
+            rows.push(HomeRow { kind: Shelf::Facts, title: "Ваш просмотр".into(), hint: "", tiles: vec![info], reshuffle: false });
         }
         self.home_rows = rows;
         self.home_focus = (0, 0);
@@ -320,9 +333,13 @@ impl IptiviApp {
         let rows = self.home_rows.len();
         match key {
             "left" | "right" | "up" | "down" if rows > 0 => {
-                let sizes: Vec<usize> = self.home_rows.iter().map(|r| r.tiles.len()).collect();
-                let cols = home::grid_layout(self.last_win_w).0;
-                self.home_focus = home::move_focus(&sizes, cols, (row, col), key);
+                let (cols, tile_w) = home::grid_layout(self.last_win_w);
+                let sizes: Vec<(usize, usize)> = self
+                    .home_rows
+                    .iter()
+                    .map(|r| (r.tiles.len(), home::shelf_layout(r.kind, cols, tile_w).0))
+                    .collect();
+                self.home_focus = home::move_focus(&sizes, (row, col), key);
                 self.home_scroll.scroll_to_item(self.home_focus.0);
                 true
             }
@@ -450,17 +467,21 @@ impl IptiviApp {
         self.status_msg = "История просмотров очищена".to_string();
     }
 
+    /// One tile. Its shape depends on the shelf (tvOS: the shape tells the section, colour is a
+    /// small accent). The focused tile grows by about 7 % around its own centre, so neighbours stay put.
+    #[allow(clippy::too_many_arguments)]
     fn home_tile_view(
         &self,
         row: usize,
         col: usize,
+        kind: Shelf,
         tile: &HomeTile,
-        tile_w: f32,
+        (w, h): (f32, f32),
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let focused = self.home_focus == (row, col);
         if tile.info {
-            return self.home_info_tile(row, col, focused, tile_w, cx);
+            return self.home_info_tile(row, col, focused, (w, h), cx);
         }
         let Some(ch) = self.channels.iter().find(|c| c.id == tile.channel_id) else {
             return div().into_any_element();
@@ -470,7 +491,10 @@ impl IptiviApp {
         let (cur, _, _) = self.current_and_next(ch);
         let has_title = tile.resume.is_some() || cur.is_some();
         let (title, until, frac) = match (&tile.resume, cur) {
-            (Some(r), _) => (r.title.clone(), String::new(), 0.0f32),
+            (Some(r), _) => {
+                let frac = (r.pos_secs as f32 / (r.prog_end - r.prog_start).max(1) as f32).clamp(0.0, 1.0);
+                (r.title.clone(), String::new(), frac)
+            }
             (None, Some(p)) => {
                 let (s, e) = (p.start_ts + shift, p.end_ts + shift);
                 let frac = ((now - s) as f32 / (e - s).max(1) as f32).clamp(0.0, 1.0);
@@ -486,101 +510,136 @@ impl IptiviApp {
         let initials = channel_initials(&ch.name);
         let badge = channel_badge_color(&ch.name);
         let name = ch.name.clone();
-        let digit = tile.digit;
         let archive = ch.has_archive();
         let note = if tile.note.is_empty() { until } else { tile.note.clone() };
+        let poster = kind == Shelf::Resume;
+        let low = kind == Shelf::Typical;
 
+        let logo = |size: f32| {
+            div()
+                .w(px(size))
+                .h(px(size))
+                .flex_shrink_0()
+                .rounded_lg()
+                .bg(rgb(badge))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_base()
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgb(0xFFFFFF))
+                .child(if let Some(p) = logo_path.clone() {
+                    img(p).w_full().h_full().rounded_lg().into_any_element()
+                } else {
+                    initials.clone().into_any_element()
+                })
+        };
+        let (dx, dy) = (w * LIFT, h * LIFT);
         let inner = div()
             .absolute()
             .when(focused, |d| {
-                d.top(px(-LIFT))
-                    .left(px(-LIFT))
-                    .w(px(tile_w + 2.0 * LIFT))
-                    .h(px(TILE_H + 2.0 * LIFT))
-                    .shadow_lg()
+                d.top(px(-dy)).left(px(-dx)).w(px(w + 2.0 * dx)).h(px(h + 2.0 * dy)).shadow_lg()
             })
-            .when(!focused, |d| d.top_0().left_0().w(px(tile_w)).h(px(TILE_H)))
-            .p_3()
+            .when(!focused, |d| d.top_0().left_0().w(px(w)).h(px(h)))
+            .p_4()
             .rounded_2xl()
             .bg(if focused { rgb(0x24456F) } else { rgb(0x161D29) })
-            .border_2()
-            .border_color(if focused { rgb(0x7DD3FC) } else { rgb(0x1F2735) })
+            .border_4()
+            .border_color(if focused { rgb(0xFFFFFF) } else { rgb(0x1F2735) })
             .flex()
             .flex_col()
-            .justify_between()
+            .justify_between();
+
+        // Small square: logo, name and how often it was watched.
+        if kind == Shelf::Frequent {
+            let inner = inner
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .p_3()
+                .child(logo((w * 0.36).clamp(64.0, 96.0)))
+                .child(
+                    div()
+                        .w_full()
+                        .max_h(px(52.0))
+                        .overflow_hidden()
+                        .line_clamp(2)
+                        .text_center()
+                        .text_lg()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(0xF1F5F9))
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(CAPTION))
+                        .child(note),
+                );
+            return self.tile_shell(row, col, w, h, inner, cx);
+        }
+
+        let inner = inner
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w(px(52.0))
-                            .h(px(52.0))
-                            .flex_shrink_0()
-                            .rounded_lg()
-                            .bg(rgb(badge))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(rgb(0xFFFFFF))
-                            .child(if let Some(p) = logo_path {
-                                img(p).w_full().h_full().rounded_lg().into_any_element()
-                            } else {
-                                initials.into_any_element()
-                            }),
-                    )
+                    .gap_3()
+                    .child(logo(if poster { 56.0 } else { 52.0 }))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .max_h(px(56.0))
+                            .max_h(px(if poster { 64.0 } else { 56.0 }))
                             .overflow_hidden()
                             .line_clamp(2)
-                            .text_lg()
+                            .when(poster, |d| d.text_xl())
+                            .when(!poster, |d| d.text_lg())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xCBD5E1))
+                            .text_color(rgb(0xE2E8F0))
                             .child(name),
                     )
-                    .when_some(digit, |d, n| {
+                    // the number key that opens this favourite
+                    .when_some(tile.digit, |d, n| {
                         d.child(
                             div()
-                                .w(px(32.0))
-                                .h(px(32.0))
+                                .w(px(44.0))
+                                .h(px(44.0))
                                 .flex_shrink_0()
                                 .rounded_full()
-                                .bg(rgb(0x0B0E14))
+                                .bg(rgb(0xFBBF24))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_base()
+                                .text_xl()
                                 .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(0xFBBF24))
+                                .text_color(rgb(0x0B0E14))
                                 .child(format!("{n}")),
                         )
-                    }),
+                    })
             )
             .child(
                 div()
-                    .h(px(58.0))
+                    .h(px(if poster { 36.0 } else if low { 30.0 } else { 58.0 }))
                     .overflow_hidden()
-                    .line_clamp(2)
+                    .line_clamp(if low || poster { 1 } else { 2 })
                     .when(has_title, |d| {
-                        d.text_xl().font_weight(gpui::FontWeight::BOLD).text_color(rgb(0xF8FAFC))
+                        d.font_weight(gpui::FontWeight::BOLD).text_color(rgb(0xF8FAFC))
                     })
-                    .when(!has_title, |d| d.text_lg().text_color(rgb(0x94A3B8)))
+                    .when(has_title && poster, |d| d.text_2xl())
+                    .when(has_title && !poster, |d| d.text_xl())
+                    .when(!has_title, |d| d.text_lg().text_color(rgb(CAPTION)))
                     .child(title),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1p5()
+                    .gap_2()
                     .child(
                         div()
-                            .h(px(22.0))
+                            .h(px(28.0))
                             .flex()
                             .items_center()
                             .gap_2()
@@ -591,8 +650,9 @@ impl IptiviApp {
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_ellipsis()
-                                    .text_base()
-                                    .text_color(rgb(0xA8B5C7))
+                                    .text_lg()
+                                    .when(poster, |d| d.font_weight(gpui::FontWeight::BOLD).text_color(rgb(0xF1F5F9)))
+                                    .when(!poster, |d| d.text_color(rgb(CAPTION)))
                                     .child(note),
                             )
                             // own spot in the bottom row: never over the name, the digit or the programme
@@ -600,19 +660,19 @@ impl IptiviApp {
                                 d.child(
                                     div()
                                         .flex_shrink_0()
-                                        .px_2()
+                                        .px_2p5()
                                         .rounded_full()
-                                        .bg(rgb(0x059669))
-                                        .text_sm()
+                                        .bg(rgb(0x047857))
+                                        .text_base()
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(rgb(0xFFFFFF))
-                                        .child("Архив"),
+                                        .child("С начала"),
                                 )
                             }),
                     )
                     .child(
                         div()
-                            .h(px(5.0))
+                            .h(px(if poster { 10.0 } else { 6.0 }))
                             .w_full()
                             .rounded_full()
                             .bg(rgb(0x0B0E14))
@@ -620,14 +680,35 @@ impl IptiviApp {
                                 d.child(div().h_full().w(relative(frac)).rounded_full().bg(rgb(0x38BDF8)))
                             }),
                     ),
+            );
+        // a label on the top edge of the tile, drawn above its border: it never takes room from the name
+        let inner = div().absolute().top_0().left_0().size_full().child(inner).when(kind == Shelf::New, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top(px(-14.0))
+                    .right(px(16.0))
+                    .px_3()
+                    .py_0p5()
+                    .rounded_full()
+                    .bg(rgb(0xF472B6))
+                    .text_base()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(0x0B0E14))
+                    .child("Новое"),
             )
-            ;
+        });
+        self.tile_shell(row, col, w, h, inner, cx)
+    }
+
+    /// The fixed-size place of a tile in the grid: hover moves the focus, a click opens it.
+    fn tile_shell(&self, row: usize, col: usize, w: f32, h: f32, inner: gpui::Div, cx: &mut Context<Self>) -> gpui::AnyElement {
         div()
             .id(("home-tile", row * 100 + col))
             .relative()
             .flex_shrink_0()
-            .w(px(tile_w))
-            .h(px(TILE_H))
+            .w(px(w))
+            .h(px(h))
             .cursor_pointer()
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered && this.home_focus != (row, col) {
@@ -706,7 +787,7 @@ impl IptiviApp {
                 let max_y = f32::from(self.home_scroll.max_offset().y);
                 let view_h = f32::from(self.home_scroll.bounds().size.height);
                 let can_scroll = max_y > 4.0 && view_h > 0.0;
-                let tile_w = home::grid_layout(self.last_win_w).1;
+                let layout = home::grid_layout(self.last_win_w);
                 let scroller = div()
                     .id("home-scroll")
                     .track_scroll(&self.home_scroll)
@@ -722,55 +803,47 @@ impl IptiviApp {
                     .flex_col()
                     .gap_6()
                     .children(self.home_rows.iter().enumerate().map(|(r, row)| {
-                        let accent = row_accent(row.title);
+                        let (accent, icon) = shelf_look(row.kind);
                         div()
                             .w_full()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap_3()
-                            // Each shelf sits on its own softly tinted panel with an accent colour.
+                            .gap_2()
+                            // Each shelf sits on its own softly tinted panel; the colour is only an accent.
                             .p_5()
                             .rounded_3xl()
-                            .bg(gpui::rgba((accent << 8) | 0x12))
+                            .bg(gpui::rgba((accent << 8) | 0x10))
                             .border_1()
-                            .border_color(gpui::rgba((accent << 8) | 0x30))
+                            .border_color(gpui::rgba((accent << 8) | 0x28))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_4()
+                                    .gap_3()
+                                    .child(svg().data(icon).size(px(30.0)).flex_shrink_0().text_color(rgb(accent)))
                                     .child(
                                         div()
-                                            .w(px(8.0))
-                                            .h(px(30.0))
-                                            .rounded_full()
-                                            .bg(rgb(accent)),
-                                    )
-                                    .child(
-                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
                                             .text_2xl()
                                             .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(rgb(accent))
-                                            .child(row.title),
+                                            .text_color(rgb(0xF8FAFC))
+                                            .child(row.title.clone()),
                                     )
-                                    .when(!row.hint.is_empty(), |d| {
-                                        d.child(
-                                            div()
-                                                .text_lg()
-                                                .text_color(rgb(0x94A3B8))
-                                                .child(row.hint),
-                                        )
-                                    })
                                     .when(row.reshuffle, |d| {
                                         d.child(
                                             div()
+                                                .flex_shrink_0()
                                                 .px_5()
-                                                .py_2()
+                                                .py_2p5()
                                                 .rounded_full()
                                                 .bg(rgb(0x1B2434))
                                                 .hover(|s| s.bg(rgb(0x273244)))
-                                                .text_base()
+                                                .text_lg()
                                                 .text_color(rgb(0xE2E8F0))
                                                 .cursor_pointer()
                                                 .on_mouse_down(
@@ -785,7 +858,11 @@ impl IptiviApp {
                                         )
                                     }),
                             )
-                            .child(self.render_grid(r, row, tile_w, cx))
+                            .child(self.render_grid(r, row, layout, cx))
+                            // the explanation goes under the tiles, never next to the title
+                            .when(!row.hint.is_empty(), |d| {
+                                d.child(div().px(px(GRID_PAD)).text_base().text_color(rgb(0xB4BECB)).child(row.hint))
+                            })
                     }));
                 // Scrollable content must look scrollable: a visible bar and a hint while more is below.
                 div()
@@ -794,7 +871,7 @@ impl IptiviApp {
                     .min_h_0()
                     .flex()
                     .child(scroller)
-                    .when(can_scroll, |d| d.child(self.scroll_controls(&self.home_scroll, cx)))
+                    .when(can_scroll, |d| d.child(self.scroll_controls_snap(&self.home_scroll, true, cx)))
                     .into_any_element()
             })
             .into_any_element()
@@ -1010,6 +1087,11 @@ impl IptiviApp {
     /// big up/down buttons and a bar that can be clicked and dragged. Put it inside a `relative`
     /// container next to the scrollable element that uses `handle`.
     pub(super) fn scroll_controls(&self, handle: &ScrollHandle, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.scroll_controls_snap(handle, false, cx)
+    }
+
+    /// Same, but with `snap` the arrows stop at the tops of the children (whole shelves).
+    pub(super) fn scroll_controls_snap(&self, handle: &ScrollHandle, snap: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         let max_y = f32::from(handle.max_offset().y);
         let off_y = -f32::from(handle.offset().y);
         let view_h = f32::from(handle.bounds().size.height);
@@ -1041,7 +1123,11 @@ impl IptiviApp {
                     MouseButton::Left,
                     cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
-                        scroll_by(&h, dy);
+                        if snap {
+                            snap_by(&h, dy);
+                        } else {
+                            scroll_by(&h, dy);
+                        }
                         cx.notify();
                     }),
                 )
@@ -1110,6 +1196,19 @@ fn scroll_by(h: &ScrollHandle, dy: f32) {
     h.set_offset(gpui::point(px(0.0), px(-target)));
 }
 
+/// Scrolls by about `dy` but stops at the top of a child, so a shelf is never cut through its title.
+fn snap_by(h: &ScrollHandle, dy: f32) {
+    let top = f32::from(h.bounds().origin.y);
+    let tops: Vec<f32> = (0..)
+        .map_while(|i| h.bounds_for_item(i))
+        .map(|b| f32::from(b.origin.y) - top)
+        .collect();
+    let off = -f32::from(h.offset().y);
+    let max = f32::from(h.max_offset().y);
+    let target = home::snap_scroll(&tops, off, dy.abs(), max, dy > 0.0);
+    h.set_offset(gpui::point(px(0.0), px(-target)));
+}
+
 /// Moves the content so the bar's thumb is centred on the pointer.
 fn scroll_to_pointer(h: &ScrollHandle, pointer_y: f32, track_h: f32, thumb_h: f32, button_h: f32) {
     let max = f32::from(h.max_offset().y);
@@ -1121,109 +1220,74 @@ fn scroll_to_pointer(h: &ScrollHandle, pointer_y: f32, track_h: f32, thumb_h: f3
 
 impl IptiviApp {
     /// One section of tiles: a grid that wraps onto new lines by window width (no sideways
-    /// scrolling). The side padding leaves room for the lifted focused tile and its shadow.
-    fn render_grid(&self, r: usize, row: &HomeRow, tile_w: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// scrolling). Every shelf has its own tile shape; the padding leaves room for the lifted tile.
+    fn render_grid(&self, r: usize, row: &HomeRow, (cols, tile_w): (usize, f32), cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (_, w, h) = home::shelf_layout(row.kind, cols, tile_w);
         div()
             .w_full()
             .min_w_0()
-            .overflow_x_hidden()
             .flex()
             .flex_row()
             .flex_wrap()
             .gap(px(home::GRID_GAP))
-            .px(px(LIFT + 2.0))
-            .py(px(LIFT + 2.0))
-            .children(row.tiles.iter().enumerate().map(|(c, tile)| self.home_tile_view(r, c, tile, tile_w, cx)))
+            .p(px(GRID_PAD))
+            .children(row.tiles.iter().enumerate().map(|(c, tile)| self.home_tile_view(r, c, row.kind, tile, (w, h), cx)))
             .into_any_element()
     }
-}
 
-impl IptiviApp {
-    /// The statistics tile: one fact at a time, a click shows the next one.
-    fn home_info_tile(&self, row: usize, col: usize, focused: bool, tile_w: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// The statistics block: one fact at a time, a click shows the next one. Calm colours: it is
+    /// information, not a channel.
+    fn home_info_tile(&self, row: usize, col: usize, focused: bool, (w, h): (f32, f32), cx: &mut Context<Self>) -> gpui::AnyElement {
         let n = self.home_facts.len().max(1);
         let day = (Self::now_ts() / 86_400) as usize;
         let fact = self.home_facts.get((day + self.home_fact_idx) % n);
         let (title, body) = fact
             .map(|f| (f.title.to_string(), f.body.clone()))
             .unwrap_or_default();
+        let (dx, dy) = (w * LIFT, h * LIFT);
         let inner = div()
             .absolute()
-            .when(focused, |d| {
-                d.top(px(-LIFT)).left(px(-LIFT)).w(px(tile_w + 2.0 * LIFT)).h(px(TILE_H + 2.0 * LIFT)).shadow_lg()
-            })
-            .when(!focused, |d| d.top_0().left_0().w(px(tile_w)).h(px(TILE_H)))
+            .when(focused, |d| d.top(px(-dy)).left(px(-dx)).w(px(w + 2.0 * dx)).h(px(h + 2.0 * dy)).shadow_lg())
+            .when(!focused, |d| d.top_0().left_0().w(px(w)).h(px(h)))
             .p_4()
             .rounded_2xl()
-            .bg(if focused { rgb(0x1D4ED8) } else { rgb(0x1E3A8A) })
-            .border_2()
-            .border_color(if focused { rgb(0x93C5FD) } else { rgb(0x2563EB) })
+            .bg(if focused { rgb(0x24456F) } else { rgb(0x161D29) })
+            .border_4()
+            .border_color(if focused { rgb(0xFFFFFF) } else { rgb(0x1F2735) })
             .flex()
             .flex_col()
             .justify_between()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xBFDBFE))
-                    .child(title),
-            )
+            .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(CAPTION)).child(title))
             .child(
                 div()
                     .flex_1()
                     .pt_2()
                     .overflow_hidden()
-                    .line_clamp(4)
+                    .line_clamp(2)
                     .text_xl()
                     .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(rgb(0xFFFFFF))
+                    .text_color(rgb(0xF8FAFC))
                     .child(body),
             )
             .child(
                 div()
                     .text_base()
-                    .text_color(rgb(0xBFDBFE))
+                    .text_color(rgb(CAPTION))
                     .child(if n > 1 { "Нажмите: ещё факт" } else { "" }),
             );
-        div()
-            .id(("home-tile", row * 100 + col))
-            .relative()
-            .flex_shrink_0()
-            .w(px(tile_w))
-            .h(px(TILE_H))
-            .cursor_pointer()
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered && this.home_focus != (row, col) {
-                    this.home_focus = (row, col);
-                    cx.notify();
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.activate_tile(row, col);
-                    cx.notify();
-                }),
-            )
-            .child(inner)
-            .into_any_element()
+        self.tile_shell(row, col, w, h, inner, cx)
     }
 }
 
-
-/// Accent colour of a home shelf: the shelves differ by colour, the tiles inside stay calm.
-fn row_accent(title: &str) -> u32 {
-    if title.starts_with("Продолжить") {
-        0x38BDF8
-    } else if title.starts_with("Избранное") {
-        0xFBBF24
-    } else if title.starts_with("Обычно") {
-        0xA78BFA
-    } else if title.starts_with("Чаще") {
-        0x34D399
-    } else if title.starts_with("Попробуйте") {
-        0xF472B6
-    } else {
-        0x94A3B8
+/// Accent colour and icon of a home shelf: the shape of the tiles tells the shelves apart,
+/// the colour is only a quiet accent.
+fn shelf_look(kind: Shelf) -> (u32, &'static [u8]) {
+    match kind {
+        Shelf::Resume => (0x38BDF8, icons::PLAY),
+        Shelf::Favorites => (0xFBBF24, icons::STAR_FULL),
+        Shelf::Typical => (0xA78BFA, icons::GUIDE),
+        Shelf::Frequent => (0x34D399, icons::ALL_TV),
+        Shelf::New => (0xF472B6, icons::SEARCH),
+        Shelf::Facts => (0x94A3B8, icons::TV),
     }
 }

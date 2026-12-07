@@ -23,52 +23,62 @@ impl IptiviApp {
             .into_any_element()
     }
 
-    /// "Каталог: имя · тип": always shows which catalog is open; a click switches to the next one
-    /// (or opens the settings when there is only one).
+    /// Open list name and a "Сменить список" button: a click switches to the next catalog.
+    /// Shown only where channels are chosen (home, channel list) and only with several catalogs.
     pub(super) fn catalog_chip(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        // With a single catalog the chip would only repeat a name nobody needs.
-        let Some(src) = self.active_catalog_info().filter(|_| self.sources.len() > 1) else {
+        let watching = matches!(self.active_view, ActiveView::Home | ActiveView::Player);
+        let Some(src) = self
+            .active_catalog_info()
+            .filter(|_| self.sources.len() > 1 && watching)
+        else {
             return div().into_any_element();
         };
-        let several = self.sources.len() > 1;
         div()
             .min_w_0()
-            .px_4()
-            .py_1p5()
+            .min_h(px(44.0))
+            .pl_5()
+            .pr_1p5()
+            .py_1()
             .rounded_full()
             .flex()
             .items_center()
-            .gap_2()
+            .gap_3()
             .bg(rgb(0x1B2434))
             .border_1()
-            .border_color(rgb(0x273244))
-            .hover(|s| s.bg(rgb(0x273244)))
+            .border_color(rgb(0x334155))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
-                    if several {
-                        this.cycle_catalog();
-                    } else {
-                        this.settings_return = this.active_view.clone();
-                        this.active_view = ActiveView::Settings;
-                    }
+                    this.cycle_catalog();
                     cx.notify();
                 }),
             )
-            .child(div().text_base().text_color(rgb(0x94A3B8)).child("Каталог:"))
             .child(
                 div()
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_base()
+                    .text_lg()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(0xF8FAFC))
                     .child(Self::catalog_title(src)),
             )
-            .when(several, |d| d.child(div().text_base().text_color(rgb(0x7DD3FC)).child("⇄")))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_4()
+                    .py_1p5()
+                    .rounded_full()
+                    .bg(rgb(0x2563EB))
+                    .hover(|s| s.bg(rgb(0x3B82F6)))
+                    .whitespace_nowrap()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(0xFFFFFF))
+                    .child("Сменить список"),
+            )
             .into_any_element()
     }
 
@@ -137,8 +147,9 @@ impl IptiviApp {
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_2xl()
-                            .text_color(rgb(0x94A3B8))
+                            .text_3xl()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xE2E8F0))
                             .child(clock),
                     )
                     .child(self.catalog_chip(cx)),
