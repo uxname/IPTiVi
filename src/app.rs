@@ -119,6 +119,16 @@ pub struct IptiviApp {
     archive_ready: Arc<Mutex<Option<archive::ArchiveReady>>>,
     archive_gen: Arc<std::sync::atomic::AtomicU64>,
     archive_pending: bool,
+    /// How far behind the real clock the LIVE picture is (seconds). Live HLS starts at the
+    /// beginning of its 60 s window, so the picture is ~50 s old; rewinds count from the picture.
+    live_latency: i64,
+    /// Wall-clock time where the running live stream started (position 0), when known.
+    live_anchor: Option<i64>,
+    live_gen: Arc<std::sync::atomic::AtomicU64>,
+    live_anchor_slot: Arc<Mutex<Option<(String, i64)>>>,
+    /// Big clock over the video after a rewind: until when, and whether it is on screen.
+    big_time_until: i64,
+    big_time_shown: bool,
     /// A rewind that is still being opened: (wanted moment, when it was asked). Presses in a
     /// row add up from it instead of from the old stream that keeps playing meanwhile.
     archive_target: Option<(i64, i64)>,
@@ -301,6 +311,12 @@ impl IptiviApp {
             archive_ready: Arc::new(Mutex::new(None)),
             archive_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             archive_pending: false,
+            live_latency: 40,
+            live_anchor: None,
+            live_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            live_anchor_slot: Arc::new(Mutex::new(None)),
+            big_time_until: 0,
+            big_time_shown: false,
             archive_target: None,
             pause_started_ts: None,
             paused_at_wall: None,
@@ -430,6 +446,12 @@ impl IptiviApp {
                     let mut stream_changed = false;
                     if let Some(mpv) = &app.mpv {
                         let snap = mpv.snapshot();
+                        // After a reconnect the stream starts again from a new place: measure again.
+                        if app.last_reconnecting && !snap.reconnecting && !app.is_playing_archive {
+                            if let Some(ch) = app.selected_channel() {
+                                app.probe_live_anchor(&ch);
+                            }
+                        }
                         if snap.buffering != app.last_buffering
                             || snap.reconnecting != app.last_reconnecting
                         {
@@ -763,6 +785,7 @@ impl IptiviApp {
         }
         if let Some(mpv) = &self.mpv {
             mpv.play_debounced(ch.url.clone());
+            self.probe_live_anchor(&ch);
         }
         self.trigger_auto_osd(5);
         if !ch.tvg_logo.is_empty() {
@@ -829,7 +852,8 @@ impl IptiviApp {
             self.paused_at_wall = Some(if self.is_playing_archive {
                 self.archive_wall_pos().unwrap_or(now)
             } else {
-                now
+                // The picture on screen is older than the clock by the live latency.
+                self.live_picture_wall(now)
             });
             self.paused = mpv.toggle_pause_timeshift();
             self.status_msg = "Пауза: можно перемотать назад".to_string();
@@ -1386,6 +1410,11 @@ impl IptiviApp {
                             cx.notify();
                             return;
                         }
+                    }
+                    // While typing, the arrows up/down and the paging keys must not change the channel.
+                    if matches!(key, "up" | "down" | "pageup" | "pagedown" | "tab") {
+                        cx.notify();
+                        return;
                     }
                 }
             }
@@ -3791,9 +3820,10 @@ impl IptiviApp {
         // How far behind the live broadcast the picture is: for an archive it is the wall clock
         // minus the moment being shown; while paused it is the amount already buffered.
         let lag_secs: Option<i64> = if self.is_playing_archive {
-            archive_wall.map(|w| (now_wall_ts - w).max(0))
+            // Behind what "live" itself shows (live is already ~a minute behind the clock).
+            archive_wall.map(|w| (self.live_picture_wall(now_wall_ts) - w).max(0))
         } else if self.paused {
-            self.paused_at_wall.map(|w| (now_wall_ts - w).max(0))
+            self.pause_started_ts.map(|t| (now_wall_ts - t).max(0))
         } else {
             None
         };

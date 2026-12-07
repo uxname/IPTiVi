@@ -9,7 +9,9 @@
 //!   every rewind and every click on the bar is "open the stream at wall-clock time T".
 
 use super::*;
-use crate::catchup::{candidate_urls, choose_candidate, playlist_start_ts};
+use crate::catchup::{
+    candidate_urls, choose_candidate, live_start_ts, playlist_segment_times, playlist_start_ts,
+};
 use std::io::Read;
 use std::sync::atomic::Ordering as AtomicOrdering;
 
@@ -46,8 +48,8 @@ pub(super) fn synthetic_programme(raw_ts: i64, tvg_id: &str) -> EpgProgram {
     }
 }
 
-/// Fetches a playlist (following one level of variants) and returns the time of its first segment.
-fn probe_start(agent: &ureq::Agent, url: &str) -> Option<i64> {
+/// Fetches the media playlist at `url` (following one level of variants).
+fn fetch_media_playlist(agent: &ureq::Agent, url: &str) -> Option<String> {
     let fetch = |u: &str| -> Option<String> {
         let resp = agent.get(u).call().ok()?;
         let mut text = String::new();
@@ -64,7 +66,12 @@ fn probe_start(agent: &ureq::Agent, url: &str) -> Option<i64> {
         };
         text = fetch(&full)?;
     }
-    playlist_start_ts(&text)
+    Some(text)
+}
+
+/// Time of the first segment of a playlist.
+fn probe_start(agent: &ureq::Agent, url: &str) -> Option<i64> {
+    playlist_start_ts(&fetch_media_playlist(agent, url)?)
 }
 
 impl IptiviApp {
@@ -112,9 +119,11 @@ impl IptiviApp {
     /// Go to wall-clock time `wall` on this channel: the live stream when it is "now", else the archive.
     pub(super) fn seek_to_wall(&mut self, ch: &Channel, wall: i64) {
         let now = Self::now_ts();
-        if wall >= now - 8 {
+        // "Live" is what the live picture shows: it is behind the clock by the live latency.
+        if wall >= self.live_picture_wall(now) - 8 {
             self.tune_channel_by_id(ch.id);
             self.show_hint("Вы в прямом эфире");
+            self.flash_time(3);
             return;
         }
         if ch.catchup_days > 0 && wall < now - (ch.catchup_days as i64) * 86_400 {
@@ -160,6 +169,7 @@ impl IptiviApp {
             .map(|d| d.with_timezone(&Local).format("%H:%M:%S").to_string())
             .unwrap_or_default();
         self.show_hint(&format!("Перематываем на {clock}…"));
+        self.flash_time(5);
         let generation = self.archive_gen.fetch_add(1, AtomicOrdering::SeqCst) + 1;
         let (gen_now, slot) = (Arc::clone(&self.archive_gen), Arc::clone(&self.archive_ready));
         let (ch_url, prog) = (ch.url.clone(), prog.clone());
@@ -231,6 +241,7 @@ impl IptiviApp {
                     self.watch_started = Some(home_view::WatchSession::new(&ch.url, Self::now_ts()));
                 }
                 self.status_msg = format!("Архив: {} ({})", ready.prog.title, Self::format_hhmm(ready.start_ts));
+                self.flash_time(3);
                 self.trigger_auto_osd(4);
             }
             Err(msg) => self.show_hint(&msg),
@@ -250,8 +261,13 @@ impl IptiviApp {
             let base = seek_base(self.archive_target, now, on_screen);
             self.seek_to_wall(&ch, base - secs);
         } else if ch.has_archive() {
-            // Paused live TV: rewind from the moment of the pause, not from "now".
-            let on_screen = if self.paused { self.paused_at_wall } else { None };
+            // Rewind from the picture on screen (paused: from the moment of the pause), not from
+            // the clock: live is ~a minute behind it, so counting from the clock would jump FORWARD.
+            let on_screen = if self.paused {
+                self.paused_at_wall
+            } else {
+                Some(self.live_picture_wall(now))
+            };
             let base = seek_base(self.archive_target, now, on_screen);
             self.seek_to_wall(&ch, base - secs);
         } else {
@@ -285,6 +301,7 @@ impl IptiviApp {
         if check_landing {
             self.seek_check = Some((before, -delta, std::time::Instant::now()));
         }
+        self.flash_time(3);
         self.trigger_auto_osd(4);
     }
 
@@ -311,7 +328,96 @@ impl IptiviApp {
     }
 
     /// Called from the 0.5 s tick: follows the recording across programmes, checks short rewinds, reconnects.
+    /// Show the big clock over the video for `secs` seconds.
+    pub(super) fn flash_time(&mut self, secs: i64) {
+        self.big_time_until = Self::now_ts() + secs;
+    }
+
+    /// Keeps the big clock in step with what is being watched, and removes it when time is up.
+    fn update_big_time(&mut self) {
+        let now = Self::now_ts();
+        let Some(m) = self.mpv.clone() else {
+            return;
+        };
+        if now >= self.big_time_until {
+            if self.big_time_shown {
+                m.hide_big_time();
+                self.big_time_shown = false;
+            }
+            return;
+        }
+        let wall = if self.archive_pending {
+            self.archive_target.map(|t| t.0)
+        } else if self.is_playing_archive {
+            self.archive_wall_pos()
+        } else {
+            Some(self.live_picture_wall(now))
+        };
+        let Some(w) = wall else {
+            return;
+        };
+        let clock = DateTime::from_timestamp(w, 0)
+            .map(|d| d.with_timezone(&Local).format("%H:%M:%S").to_string())
+            .unwrap_or_default();
+        let sub = if self.is_playing_archive || self.archive_pending {
+            crate::home::lag_sentence((self.live_picture_wall(now) - w).max(0))
+        } else {
+            "Прямой эфир".to_string()
+        };
+        m.show_big_time(&clock, &sub);
+        self.big_time_shown = true;
+    }
+
+    /// Wall-clock moment of the picture on screen. Live HLS plays ~35-60 s behind the clock, so a
+    /// rewind counted from the clock would jump FORWARD of the picture. With the anchor (the
+    /// time of the segment where playback started) this is exact; otherwise a typical latency.
+    pub(super) fn live_picture_wall(&self, now: i64) -> i64 {
+        if !self.is_playing_archive {
+            if let (Some(anchor), Some(m)) = (self.live_anchor, &self.mpv) {
+                let wall = anchor + m.playback_progress().0 as i64;
+                if wall <= now && now - wall <= 150 {
+                    return wall;
+                }
+            }
+        }
+        now - self.live_latency
+    }
+
+    /// Finds out (in the background) where in time the live stream started playing.
+    pub(super) fn probe_live_anchor(&mut self, ch: &Channel) {
+        self.live_anchor = None;
+        let generation = self.live_gen.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+        let (gen_now, slot) = (Arc::clone(&self.live_gen), Arc::clone(&self.live_anchor_slot));
+        let (url, ch_url) = (ch.url.clone(), ch.url.clone());
+        std::thread::spawn(move || {
+            let agent: ureq::Agent = ureq::Agent::config_builder()
+                .timeout_connect(Some(Duration::from_secs(6)))
+                .timeout_recv_response(Some(Duration::from_secs(8)))
+                .timeout_per_read(Some(Duration::from_secs(8)))
+                .build()
+                .into();
+            let anchor = fetch_media_playlist(&agent, &url)
+                .and_then(|t| live_start_ts(&playlist_segment_times(&t)));
+            if let (Some(a), true) = (anchor, gen_now.load(AtomicOrdering::SeqCst) == generation) {
+                if let Ok(mut g) = slot.lock() {
+                    *g = Some((ch_url, a));
+                }
+            }
+        });
+    }
+
+    fn poll_live_anchor(&mut self) {
+        let Some((url, anchor)) = self.live_anchor_slot.lock().ok().and_then(|mut g| g.take()) else {
+            return;
+        };
+        if !self.is_playing_archive && self.selected_channel().is_some_and(|c| c.url == url) {
+            self.live_anchor = Some(anchor);
+        }
+    }
+
     pub(super) fn track_archive(&mut self) {
+        self.poll_live_anchor();
+        self.update_big_time();
         // A rewind in the buffer that stopped short.
         if let Some((before, asked, at)) = self.seek_check {
             if at.elapsed() >= Duration::from_millis(900) {

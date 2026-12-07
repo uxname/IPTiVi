@@ -458,6 +458,21 @@ impl MpvEngine {
         let _ = self.mpv.command("osd-overlay", &["1", "ass-events", ass.as_str(), "1280", "720"]);
     }
 
+    /// Big clock in the middle of the picture (shown for a few seconds after a rewind).
+    pub fn show_big_time(&self, clock: &str, sub: &str) {
+        let ass = format!(
+            "{{\\an5\\pos(640,330)\\fs150\\b1\\c&HFFFFFF&\\3c&H000000&\\bord6\\shad2}}{}\\N\
+             {{\\fs46\\b0\\bord3}}{}",
+            escape_ass(clock),
+            escape_ass(sub),
+        );
+        let _ = self.mpv.command("osd-overlay", &["2", "ass-events", ass.as_str(), "1280", "720"]);
+    }
+
+    pub fn hide_big_time(&self) {
+        let _ = self.mpv.command("osd-overlay", &["2", "none", ""]);
+    }
+
     pub fn hide_mini_osd(&self) {
         let _ = self.mpv.command("osd-overlay", &["1", "none", ""]);
     }

@@ -168,6 +168,28 @@ pub fn playlist_start_ts(text: &str) -> Option<i64> {
     digits_to_secs(name)
 }
 
+/// Times of all segments of a playlist, in order (segments whose address carries no time are skipped).
+pub fn playlist_segment_times(text: &str) -> Vec<i64> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| {
+            let name = l.split('?').next().unwrap_or(l).rsplit('/').next().unwrap_or(l);
+            digits_to_secs(name)
+        })
+        .collect()
+}
+
+/// The wall-clock time where mpv starts a live stream: ffmpeg opens live playlists at the
+/// third segment from the end (measured: the first picture is 33-40 s old with 10 s segments).
+pub fn live_start_ts(times: &[i64]) -> Option<i64> {
+    match times.len() {
+        0 => None,
+        1..=2 => times.first().copied(),
+        n => times.get(n - 3).copied(),
+    }
+}
+
 /// Which probed address to play. `probed` is (address, time of its first segment).
 /// A real archive starts near the wanted moment; an address that returns "now" is the live stream.
 /// `None` = the provider has no recording for that moment.
@@ -378,4 +400,15 @@ mod tests {
         assert!(c[0].contains("archive-1000000-3000.m3u8"));
         assert!(c[1].ends_with("index.m3u8?utc=1000000&lutc=1005000"));
     }
+
+    #[test]
+    fn live_start_is_third_segment_from_the_end() {
+        let pl = "#EXTM3U\n#EXTINF:10,\nh/1000000000000.ts?s=1\n#EXTINF:10,\nh/1000000010000.ts?s=2\n#EXTINF:10,\nh/1000000020000.ts?s=3\n#EXTINF:10,\nh/1000000030000.ts?s=4\n#EXTINF:10,\nh/1000000040000.ts?s=5\n#EXTINF:10,\nh/1000000050000.ts?s=6\n";
+        let t = playlist_segment_times(pl);
+        assert_eq!(t, vec![1_000_000_000, 1_000_000_010, 1_000_000_020, 1_000_000_030, 1_000_000_040, 1_000_000_050]);
+        assert_eq!(live_start_ts(&t), Some(1_000_000_030));
+        assert_eq!(live_start_ts(&t[..2]), Some(1_000_000_000));
+        assert_eq!(live_start_ts(&[]), None);
+    }
 }
+
