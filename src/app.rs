@@ -153,6 +153,8 @@ pub struct IptiviApp {
     /// Window size from the last frame (layout decisions that `&self` code needs).
     last_win_w: f32,
     last_win_h: f32,
+    /// UI scale: 1.0 up to a 720 px high window, growing to 1.5 at 1080 (a TV is read from 3 m).
+    ui_k: f32,
     /// Settings: the long lists (groups, keys) and the login form are folded until asked for.
     settings_groups_open: bool,
     settings_keys_open: bool,
@@ -334,6 +336,7 @@ impl IptiviApp {
             epg_expanded: false,
             last_win_w: 1280.0,
             last_win_h: 720.0,
+            ui_k: 1.0,
             settings_groups_open: false,
             settings_keys_open: false,
             xtream_open: false,
@@ -539,6 +542,16 @@ impl IptiviApp {
     }
 
     /// The guide is a full-screen list when asked for, and always in a narrow window.
+    /// Interface scale for a window height (rem-based sizes follow it through `set_rem_size`).
+    pub(crate) fn ui_scale(win_h: f32) -> f32 {
+        (win_h / 720.0).clamp(1.0, 1.5)
+    }
+
+    /// A pixel size that grows with the UI scale: use it for fixed sizes instead of `px(..)`.
+    pub(crate) fn u(&self, v: f32) -> gpui::Pixels {
+        px(v * self.ui_k)
+    }
+
     fn epg_is_expanded(&self) -> bool {
         self.epg_expanded || self.last_win_w < 1000.0
     }
@@ -1690,6 +1703,8 @@ impl Render for IptiviApp {
         }
         self.last_win_w = f32::from(window.viewport_size().width);
         self.last_win_h = f32::from(window.viewport_size().height);
+        self.ui_k = Self::ui_scale(self.last_win_h);
+        window.set_rem_size(px(16.0 * self.ui_k));
         self.fullscreen = window.is_fullscreen();
         self.sync_video_bounds(window);
 
