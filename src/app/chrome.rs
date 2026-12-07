@@ -4,6 +4,61 @@
 use super::*;
 
 impl IptiviApp {
+    /// A turning ring: "something is loading" (the activity indicator Apple uses for waits).
+    pub(super) fn spinner(&self, id: &'static str, size: f32, color: gpui::Rgba) -> gpui::AnyElement {
+        use gpui::AnimationExt;
+        svg()
+            .data(icons::SPINNER)
+            .size(self.u(size))
+            .flex_shrink_0()
+            .text_color(color)
+            .with_animation(
+                id,
+                gpui::Animation::new(Duration::from_millis(900)).repeat(),
+                |s, delta| s.with_transformation(gpui::Transformation::rotate(gpui::percentage(delta))),
+            )
+            .into_any_element()
+    }
+
+    /// What the loading of a list is doing right now, in plain words (no technical terms).
+    pub(super) fn import_status_text(&self) -> String {
+        let step = if self.import_stage.load(Ordering::Relaxed) == 0 {
+            "Читаем список каналов"
+        } else {
+            "Загружаем телепрограмму"
+        };
+        let secs = self.import_started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+        format!("{step}… {}:{:02}", secs / 60, secs % 60)
+    }
+
+    /// Spinner, the current step and a calm promise that the app stays usable (shown while a list loads).
+    pub(super) fn loading_banner(&self) -> gpui::AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(self.spinner("import-spinner", 28.0, rgb(0xFBBF24)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xFBBF24))
+                            .child(self.import_status_text()),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(rgb(0xC0C8D2))
+                            .child("Это может занять минуту. Программой можно пользоваться."),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// App name and icon (top left on every screen).
     pub(super) fn brand(&self, big: bool) -> gpui::AnyElement {
         let (icon, text) = if big { (34.0, 30.0) } else { (22.0, 16.0) };

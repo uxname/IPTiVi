@@ -773,21 +773,21 @@ impl IptiviApp {
             .overflow_hidden()
             .child(bar)
             .when(
-                self.import_in_progress.load(Ordering::SeqCst) || self.home_notice.is_some(),
+                (self.import_in_progress.load(Ordering::SeqCst) && (self.import_manual || empty))
+                    || self.home_notice.is_some(),
                 |d| {
-                    d.child(
-                        div()
-                            .px_8()
-                            .pb_3()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xFBBF24))
-                            .child(if self.import_in_progress.load(Ordering::SeqCst) {
-                                "Загружаем каналы и телепрограмму, это может занять минуту…".to_string()
-                            } else {
-                                self.home_notice.clone().unwrap_or_default()
-                            }),
-                    )
+                    d.child(div().px_8().pb_3().child(
+                        if self.import_in_progress.load(Ordering::SeqCst) {
+                            self.loading_banner()
+                        } else {
+                            div()
+                                .text_lg()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(0xFBBF24))
+                                .child(self.home_notice.clone().unwrap_or_default())
+                                .into_any_element()
+                        },
+                    ))
                 },
             )
             .child(if empty {

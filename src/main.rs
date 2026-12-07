@@ -160,6 +160,8 @@ fn main() {
                 // Developer views: open a screen in a state that is hard to reach by hand.
                 "phone-done" => Some("phone-done"),
                 "phone-error" => Some("phone-error"),
+                "phone-loading" => Some("phone-loading"),
+                "home-loading" => Some("home-loading"),
                 "settings-groups" => Some("settings-groups"),
                 "settings-form" => Some("settings-form"),
                 _ => None,

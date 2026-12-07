@@ -193,6 +193,11 @@ pub struct IptiviApp {
     home_notice: Option<String>,
     focus_handle: FocusHandle,
     import_in_progress: Arc<AtomicBool>,
+    /// 0 = reading the channel list, 1 = loading the guide (shown while a list loads).
+    import_stage: Arc<std::sync::atomic::AtomicU8>,
+    import_started: Option<std::time::Instant>,
+    /// When the picture stopped to wait for data (to say so when it takes too long).
+    buffering_since: Option<std::time::Instant>,
     import_result: Arc<Mutex<Option<Result<String, String>>>>,
     _single_guard: Option<crate::single_instance::SingleInstanceGuard>,
     raise_requested: Arc<AtomicBool>,
@@ -372,6 +377,9 @@ impl IptiviApp {
             home_notice: None,
             focus_handle: cx.focus_handle(),
             import_in_progress: Arc::new(AtomicBool::new(false)),
+            import_stage: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            import_started: None,
+            buffering_since: None,
             import_result: Arc::new(Mutex::new(None)),
             _single_guard: single_guard,
             raise_requested,
@@ -405,7 +413,18 @@ impl IptiviApp {
             app.add_form_open = true;
             app.settings_scroll.scroll_to_item(1);
         }
-        if let Some(v @ ("phone-done" | "phone-error")) = init_view {
+        if matches!(init_view, Some("phone-loading" | "home-loading")) {
+            // A list is "loading" (nothing is really downloaded): to look at the waiting screen.
+            app.import_in_progress.store(true, Ordering::SeqCst);
+            app.import_started = Some(std::time::Instant::now());
+            app.import_manual = true;
+            if init_view == Some("phone-loading") {
+                app.phone_received = true;
+                app.active_view = ActiveView::Phone;
+            } else {
+                app.rebuild_home();
+            }
+        } else if let Some(v @ ("phone-done" | "phone-error")) = init_view {
             // The phone screen right after a link came: the typical success or failure text.
             app.phone_received = true;
             app.home_notice = Some(if v == "phone-done" {
@@ -499,6 +518,11 @@ impl IptiviApp {
                         if snap.buffering != app.last_buffering
                             || snap.reconnecting != app.last_reconnecting
                         {
+                            if snap.buffering && !app.last_buffering {
+                                app.buffering_since = Some(std::time::Instant::now());
+                            } else if !snap.buffering {
+                                app.buffering_since = None;
+                            }
                             app.last_buffering = snap.buffering;
                             app.last_reconnecting = snap.reconnecting;
                             stream_changed = true;
@@ -762,6 +786,8 @@ impl IptiviApp {
             h.to_string()
         } else if self.last_reconnecting {
             "Нет связи, пробуем снова...".to_string()
+        } else if self.slow_wait() {
+            "Долго нет данных. Проверьте интернет или выберите другой канал".to_string()
         } else if self.last_buffering {
             "Ждём данные из интернета...".to_string()
         } else if self.paused {
@@ -1066,6 +1092,11 @@ impl IptiviApp {
         self.trigger_auto_osd(8);
     }
 
+    /// The picture has been waiting for data for a long time: say what to do instead of a silent spinner.
+    fn slow_wait(&self) -> bool {
+        self.last_buffering && self.buffering_since.is_some_and(|t| t.elapsed().as_secs() >= 12)
+    }
+
     fn active_hint(&self, now: i64) -> Option<&str> {
         self.hint
             .as_ref()
@@ -1151,6 +1182,9 @@ impl IptiviApp {
             return;
         }
         self.status_msg = "Идёт потоковая загрузка в фоне...".to_string();
+        self.import_started = Some(std::time::Instant::now());
+        self.import_stage.store(0, Ordering::Relaxed);
+        let stage = Arc::clone(&self.import_stage);
         let db = Arc::clone(&self.db);
         let result_slot = Arc::clone(&self.import_result);
         let in_progress = Arc::clone(&self.import_in_progress);
@@ -1187,6 +1221,7 @@ impl IptiviApp {
                     auto_epg
                 };
                 if let Some(epg) = effective_xml {
+                    stage.store(1, Ordering::Relaxed);
                     let reader = open_location_reader(&epg)?;
                     let _programmes = idb.import_xmltv_atomic(import_sid, reader)?;
                     msg_parts.push("Телепрограмма загружена".to_string());
@@ -1306,6 +1341,7 @@ impl IptiviApp {
             {
                 return;
             }
+            self.import_manual = false; // a refresh in the background shows no banner
             let db = Arc::clone(&self.db);
             let result_slot = Arc::clone(&self.import_result);
             let in_progress = Arc::clone(&self.import_in_progress);
@@ -3508,21 +3544,20 @@ impl IptiviApp {
         settings_card(if self.editing_catalog.is_some() { "Изменить список каналов" } else { "Ввести ссылку вручную" })
             .when(loading || self.settings_notice.is_some(), |d| {
                 d.child(
-                    div()
-                        .text_lg()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(if loading {
-                            rgb(0xFBBF24)
-                        } else if self.settings_notice.as_deref().is_some_and(|n| n.starts_with("Готово") || n.starts_with("Добавлено") || n.starts_with("Автообновление")) {
-                            rgb(0x86EFAC)
-                        } else {
-                            rgb(0xFCA5A5)
-                        })
-                        .child(if loading {
-                            "Загружаем список каналов, это может занять минуту…".to_string()
-                        } else {
-                            self.settings_notice.clone().unwrap_or_default()
-                        }),
+                    if loading {
+                        self.loading_banner()
+                    } else {
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(if self.settings_notice.as_deref().is_some_and(|n| n.starts_with("Готово") || n.starts_with("Добавлено") || n.starts_with("Автообновление")) {
+                                rgb(0x86EFAC)
+                            } else {
+                                rgb(0xFCA5A5)
+                            })
+                            .child(self.settings_notice.clone().unwrap_or_default())
+                            .into_any_element()
+                    },
                 )
             })
             .child(self.link_field(
@@ -3785,9 +3820,11 @@ impl IptiviApp {
                 },
             }
         );
-        let line_two_warn = hint_now.is_some() || lag_secs.is_some();
+        let slow_msg = self.slow_wait().then(|| "Долго нет данных. Проверьте интернет или выберите другой канал".to_string());
+        let line_two_warn = hint_now.is_some() || lag_secs.is_some() || slow_msg.is_some();
         let line_two = hint_now
             .clone()
+            .or(slow_msg)
             .or_else(|| lag_secs.map(crate::home::lag_sentence))
             .or_else(|| next_p.map(|p| format!("Далее в {}: {}", Self::format_hhmm(p.start_ts + shift), p.title)))
             .unwrap_or_default();
@@ -3835,6 +3872,10 @@ impl IptiviApp {
                             .text_sm()
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(rgb(0xFFFFFF))
+                            .gap_1()
+                            .when(self.last_buffering || self.archive_pending, |d| {
+                                d.child(self.spinner("wait-spinner", 14.0, rgb(0xFFFFFF)))
+                            })
                             .child(mode_pill_label),
                     )
                     .child(

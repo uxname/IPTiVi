@@ -76,7 +76,7 @@ impl IptiviApp {
         let notice = self.home_notice.clone().unwrap_or_default();
         let ok = notice.starts_with(super::IMPORT_OK);
         let (mark, mark_bg, title, text) = if loading {
-            ("…", rgb(0x1D4ED8), "Ссылка получена", "Загружаем каналы и телепрограмму. Это может занять минуту.".to_string())
+            ("", rgb(0x1D4ED8), "Ссылка получена", format!("{}\nЭто может занять минуту.", self.import_status_text()))
         } else if ok {
             ("✓", rgb(0x059669), "Список добавлен", notice.trim_start_matches(super::IMPORT_OK).trim().to_string())
         } else {
@@ -106,7 +106,11 @@ impl IptiviApp {
                     .text_size(self.u(48.0))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(rgb(0xFFFFFF))
-                    .child(mark),
+                    .child(if loading {
+                        self.spinner("phone-spinner", 56.0, rgb(0xFFFFFF))
+                    } else {
+                        div().child(mark).into_any_element()
+                    }),
             )
             .child(div().text_3xl().font_weight(gpui::FontWeight::BOLD).child(title))
             .child(div().text_xl().text_center().text_color(rgb(HINT)).child(text))
