@@ -13,11 +13,11 @@ impl IptiviApp {
             .items_center()
             .gap_2()
             .text_color(rgb(0xF8FAFC))
-            .child(svg().data(icons::TV).size(px(icon)).text_color(rgb(0xF8FAFC)))
+            .child(svg().data(icons::TV).size(self.u(icon)).text_color(rgb(0xF8FAFC)))
             .child(
                 div()
                     .font_weight(gpui::FontWeight::BOLD)
-                    .text_size(px(text))
+                    .text_size(self.u(text))
                     .child("TV"),
             )
             .into_any_element()
@@ -35,7 +35,7 @@ impl IptiviApp {
         };
         div()
             .min_w_0()
-            .min_h(px(44.0))
+            .min_h(self.u(44.0))
             .pl_5()
             .pr_1p5()
             .py_1()
@@ -89,6 +89,9 @@ impl IptiviApp {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         div()
+            .min_h(self.u(44.0))
+            .flex()
+            .items_center()
             .px_5()
             .py_2p5()
             .rounded_full()
@@ -135,7 +138,7 @@ impl IptiviApp {
                     .items_center()
                     .gap_6()
                     .child(self.brand(true))
-                    .child(div().w(px(2.0)).h(px(34.0)).bg(rgb(0x273244)))
+                    .child(div().w(self.u(2.0)).h(self.u(34.0)).bg(rgb(0x273244)))
                     .child(
                         div()
                             .flex_shrink_0()

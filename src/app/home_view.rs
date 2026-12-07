@@ -333,11 +333,11 @@ impl IptiviApp {
         let rows = self.home_rows.len();
         match key {
             "left" | "right" | "up" | "down" if rows > 0 => {
-                let (cols, tile_w) = home::grid_layout(self.last_win_w);
+                let (cols, tile_w) = home::grid_layout(self.last_win_w, self.ui_k);
                 let sizes: Vec<(usize, usize)> = self
                     .home_rows
                     .iter()
-                    .map(|r| (r.tiles.len(), home::shelf_layout(r.kind, cols, tile_w).0))
+                    .map(|r| (r.tiles.len(), self.shelf_layout(r.kind, cols, tile_w).0))
                     .collect();
                 self.home_focus = home::move_focus(&sizes, (row, col), key);
                 self.home_scroll.scroll_to_item(self.home_focus.0);
@@ -516,12 +516,15 @@ impl IptiviApp {
         let archive = ch.has_archive();
         let note = if tile.note.is_empty() { until } else { tile.note.clone() };
         let poster = kind == Shelf::Resume;
-        let low = kind == Shelf::Typical;
+        // a poster in a low window is short too: one line for the name and the programme
+        let small_poster = poster && self.last_win_h < 640.0;
+        let low = kind == Shelf::Typical || small_poster;
+        let k = self.ui_k;
 
         let logo = |size: f32| {
             div()
-                .w(px(size))
-                .h(px(size))
+                .w(px(size * k))
+                .h(px(size * k))
                 .flex_shrink_0()
                 .rounded_lg()
                 .bg(rgb(badge))
@@ -560,12 +563,13 @@ impl IptiviApp {
                 .justify_center()
                 .gap_3()
                 .p_3()
-                .child(logo((w * 0.36).clamp(64.0, 96.0)))
+                .child(logo((w / k * 0.36).clamp(64.0, 96.0)))
                 .child(
                     div()
                         .w_full()
-                        .max_h(px(52.0))
+                        .max_h(self.u(52.0))
                         .overflow_hidden()
+                        .line_height(relative(1.25))
                         .line_clamp(2)
                         .text_center()
                         .text_lg()
@@ -589,14 +593,15 @@ impl IptiviApp {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(logo(if poster { 56.0 } else { 52.0 }))
+                    .child(logo(if small_poster { 40.0 } else if poster { 56.0 } else { 52.0 }))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .max_h(px(if poster { 64.0 } else { 56.0 }))
+                            .max_h(self.u(if poster { 64.0 } else { 56.0 }))
                             .overflow_hidden()
-                            .line_clamp(2)
+                            .line_height(relative(1.25))
+                            .line_clamp(if small_poster { 1 } else { 2 })
                             .when(poster, |d| d.text_xl())
                             .when(!poster, |d| d.text_lg())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -607,8 +612,8 @@ impl IptiviApp {
                     .when_some(tile.digit, |d, n| {
                         d.child(
                             div()
-                                .w(px(44.0))
-                                .h(px(44.0))
+                                .w(self.u(44.0))
+                                .h(self.u(44.0))
                                 .flex_shrink_0()
                                 .rounded_full()
                                 .bg(rgb(0xFBBF24))
@@ -624,8 +629,9 @@ impl IptiviApp {
             )
             .child(
                 div()
-                    .h(px(if poster { 36.0 } else if low { 30.0 } else { 58.0 }))
+                    .h(self.u(if poster && !small_poster { 36.0 } else if low { 30.0 } else { 58.0 }))
                     .overflow_hidden()
+                    .line_height(relative(1.25))
                     .line_clamp(if low || poster { 1 } else { 2 })
                     .when(has_title, |d| {
                         d.font_weight(gpui::FontWeight::BOLD).text_color(rgb(0xF8FAFC))
@@ -642,7 +648,7 @@ impl IptiviApp {
                     .gap_2()
                     .child(
                         div()
-                            .h(px(28.0))
+                            .h(self.u(28.0))
                             .flex()
                             .items_center()
                             .gap_2()
@@ -675,7 +681,7 @@ impl IptiviApp {
                     )
                     .child(
                         div()
-                            .h(px(if poster { 10.0 } else { 6.0 }))
+                            .h(self.u(if poster { 10.0 } else { 6.0 }))
                             .w_full()
                             .rounded_full()
                             .bg(rgb(0x0B0E14))
@@ -689,8 +695,8 @@ impl IptiviApp {
             d.child(
                 div()
                     .absolute()
-                    .top(px(-14.0))
-                    .right(px(16.0))
+                    .top(self.u(-14.0))
+                    .right(self.u(16.0))
                     .px_3()
                     .py_0p5()
                     .rounded_full()
@@ -790,7 +796,7 @@ impl IptiviApp {
                 let max_y = f32::from(self.home_scroll.max_offset().y);
                 let view_h = f32::from(self.home_scroll.bounds().size.height);
                 let can_scroll = max_y > 4.0 && view_h > 0.0;
-                let layout = home::grid_layout(self.last_win_w);
+                let layout = home::grid_layout(self.last_win_w, self.ui_k);
                 let scroller = div()
                     .id("home-scroll")
                     .track_scroll(&self.home_scroll)
@@ -800,7 +806,7 @@ impl IptiviApp {
                     .overflow_x_hidden()
                     .min_w_0()
                     .pl_8()
-                    .pr(px(64.0))
+                    .pr(self.u(64.0))
                     .pb_8()
                     .flex()
                     .flex_col()
@@ -824,7 +830,7 @@ impl IptiviApp {
                                     .flex()
                                     .items_center()
                                     .gap_3()
-                                    .child(svg().data(icon).size(px(30.0)).flex_shrink_0().text_color(rgb(accent)))
+                                    .child(svg().data(icon).size(self.u(30.0)).flex_shrink_0().text_color(rgb(accent)))
                                     .child(
                                         div()
                                             .flex_1()
@@ -864,7 +870,7 @@ impl IptiviApp {
                             .child(self.render_grid(r, row, layout, cx))
                             // the explanation goes under the tiles, never next to the title
                             .when(!row.hint.is_empty(), |d| {
-                                d.child(div().px(px(GRID_PAD)).text_base().text_color(rgb(0xB4BECB)).child(row.hint))
+                                d.child(div().px(self.u(GRID_PAD)).text_base().text_color(rgb(0xB4BECB)).child(row.hint))
                             })
                     }));
                 // Scrollable content must look scrollable: a visible bar and a hint while more is below.
@@ -1096,15 +1102,20 @@ impl IptiviApp {
     }
 
     /// Same, but with `snap` the arrows stop at the tops of the children (whole shelves).
+    /// Only the snapping (home) controls grow with the interface scale: other screens reserve a
+    /// fixed 52 px for them. shortcut: pass the scale explicitly once those screens scale their margin.
     pub(super) fn scroll_controls_snap(&self, handle: &ScrollHandle, snap: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let k = if snap { self.ui_k } else { 1.0 };
         let max_y = f32::from(handle.max_offset().y);
         let off_y = -f32::from(handle.offset().y);
         let view_h = f32::from(handle.bounds().size.height);
         if max_y <= 4.0 || view_h <= 0.0 {
             return div().into_any_element();
         }
-        let button_h = 44.0;
-        let track_h = (view_h - 2.0 * button_h - 16.0).max(40.0);
+        let button_h = 44.0 * k;
+        // the column gap is `gap_2` (rem), so it follows the interface scale on every screen
+        let gap = 8.0 * self.ui_k;
+        let track_h = (view_h - 2.0 * button_h - 2.0 * gap).max(40.0);
         let thumb_h = (track_h * view_h / (view_h + max_y)).clamp(36.0, track_h);
         let thumb_top = (off_y / max_y).clamp(0.0, 1.0) * (track_h - thumb_h).max(0.0);
         let page = (view_h * 0.8).max(200.0);
@@ -1112,7 +1123,7 @@ impl IptiviApp {
         let arrow = |label: &'static str, dy: f32, can: bool, cx: &mut Context<Self>| {
             let h = handle.clone();
             div()
-                .w(px(44.0))
+                .w(px(button_h))
                 .h(px(button_h))
                 .flex_shrink_0()
                 .rounded_full()
@@ -1141,7 +1152,7 @@ impl IptiviApp {
         let (h_down, h_move) = (handle.clone(), handle.clone());
         // Track: click anywhere to jump there, press and drag to move (wide for a shaky mouse).
         let track = div()
-            .w(px(28.0))
+            .w(px(28.0 * k))
             .h(px(track_h))
             .flex_shrink_0()
             .flex()
@@ -1151,20 +1162,20 @@ impl IptiviApp {
                 MouseButton::Left,
                 cx.listener(move |_, ev: &gpui::MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    scroll_to_pointer(&h_down, f32::from(ev.position.y), track_h, thumb_h, button_h);
+                    scroll_to_pointer(&h_down, f32::from(ev.position.y), track_h, thumb_h, button_h + gap);
                     cx.notify();
                 }),
             )
             .on_mouse_move(cx.listener(move |_, ev: &gpui::MouseMoveEvent, _, cx| {
                 if ev.pressed_button == Some(MouseButton::Left) {
-                    scroll_to_pointer(&h_move, f32::from(ev.position.y), track_h, thumb_h, button_h);
+                    scroll_to_pointer(&h_move, f32::from(ev.position.y), track_h, thumb_h, button_h + gap);
                     cx.notify();
                 }
             }))
             .child(
                 div()
                     .relative()
-                    .w(px(14.0))
+                    .w(px(14.0 * k))
                     .h_full()
                     .rounded_full()
                     .bg(rgb(0x161D29))
@@ -1215,27 +1226,31 @@ fn snap_by(h: &ScrollHandle, dy: f32) {
 }
 
 /// Moves the content so the bar's thumb is centred on the pointer.
-fn scroll_to_pointer(h: &ScrollHandle, pointer_y: f32, track_h: f32, thumb_h: f32, button_h: f32) {
+fn scroll_to_pointer(h: &ScrollHandle, pointer_y: f32, track_h: f32, thumb_h: f32, above: f32) {
     let max = f32::from(h.max_offset().y);
-    let top = f32::from(h.bounds().origin.y) + button_h + 8.0;
+    let top = f32::from(h.bounds().origin.y) + above;
     let span = (track_h - thumb_h).max(1.0);
     let frac = ((pointer_y - top - thumb_h / 2.0) / span).clamp(0.0, 1.0);
     h.set_offset(gpui::point(px(0.0), px(-frac * max)));
 }
 
 impl IptiviApp {
+    fn shelf_layout(&self, kind: Shelf, cols: usize, tile_w: f32) -> (usize, f32, f32) {
+        home::shelf_layout(kind, cols, tile_w, self.ui_k, self.last_win_h < 640.0)
+    }
+
     /// One section of tiles: a grid that wraps onto new lines by window width (no sideways
     /// scrolling). Every shelf has its own tile shape; the padding leaves room for the lifted tile.
     fn render_grid(&self, r: usize, row: &HomeRow, (cols, tile_w): (usize, f32), cx: &mut Context<Self>) -> gpui::AnyElement {
-        let (_, w, h) = home::shelf_layout(row.kind, cols, tile_w);
+        let (_, w, h) = self.shelf_layout(row.kind, cols, tile_w);
         div()
             .w_full()
             .min_w_0()
             .flex()
             .flex_row()
             .flex_wrap()
-            .gap(px(home::GRID_GAP))
-            .p(px(GRID_PAD))
+            .gap(self.u(home::GRID_GAP))
+            .p(self.u(GRID_PAD))
             .children(row.tiles.iter().enumerate().map(|(c, tile)| self.home_tile_view(r, c, row.kind, tile, (w, h), cx)))
             .into_any_element()
     }
