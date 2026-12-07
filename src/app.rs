@@ -27,7 +27,7 @@ use chrono::{DateTime, Local, Utc};
 use flate2::read::GzDecoder;
 use gpui::{
     App, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton, Render,
-    ScrollDelta, ScrollHandle, ScrollStrategy, ScrollWheelEvent, SharedString, UniformListScrollHandle, Window,
+    ScrollHandle, ScrollStrategy, SharedString, UniformListScrollHandle, Window,
     div, img, prelude::*, px, relative, rgb, svg, uniform_list,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -105,8 +105,6 @@ pub struct IptiviApp {
     osd_visible: bool,
     osd_hide_at_ts: Option<i64>,
     last_osd_mouse_at: std::time::Instant,
-    /// Last channel change by the mouse wheel over the video (one turn sends dozens of events).
-    last_wheel_step: std::time::Instant,
     last_buffering: bool,
     last_reconnecting: bool,
     fullscreen: bool,
@@ -331,7 +329,6 @@ impl IptiviApp {
             osd_visible: false,
             osd_hide_at_ts: None,
             last_osd_mouse_at: std::time::Instant::now() - Duration::from_secs(10),
-            last_wheel_step: std::time::Instant::now() - Duration::from_secs(10),
             last_buffering: false,
             last_reconnecting: false,
             fullscreen: false,
@@ -2695,19 +2692,6 @@ impl IptiviApp {
                     this.trigger_auto_osd(4);
                     cx.notify();
                 }
-            }))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
-                let dy = match event.delta {
-                    ScrollDelta::Lines(p) => p.y,
-                    ScrollDelta::Pixels(p) => p.y.into(),
-                };
-                // A wheel turn or a touchpad swipe is a burst of events: one channel per half second.
-                if dy == 0.0 || this.last_wheel_step.elapsed() < Duration::from_millis(500) {
-                    return;
-                }
-                this.last_wheel_step = std::time::Instant::now();
-                this.step_channel(if dy > 0.0 { -1 } else { 1 });
-                cx.notify();
             }))
             .when(!info.is_empty(), |d| {
                 d.child(
