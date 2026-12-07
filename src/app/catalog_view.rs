@@ -111,7 +111,7 @@ impl IptiviApp {
         self.archive_start_ts = None;
         self.reload_channels();
         let name = self.active_catalog_info().map(Self::catalog_title).unwrap_or_default();
-        self.status_msg = format!("Каталог: {name}");
+        self.status_msg = format!("Список каналов: {name}");
         self.open_home();
     }
 
@@ -182,34 +182,22 @@ impl IptiviApp {
             self.active_catalog = None;
         }
         self.reload_channels();
-        self.status_msg = "Каталог удалён".to_string();
+        self.status_msg = "Список удалён".to_string();
     }
 
-    /// Settings card: the list of catalogs with "open" and "delete".
+
+    /// Settings card: the lists of channels, "choose", "edit" and the two ways to add one.
     pub(super) fn render_catalogs_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        div()
-            .p_5()
-            .rounded_xl()
-            .bg(rgb(0x111620))
-            .border_1()
-            .border_color(rgb(0x1F2735))
-            .flex()
-            .flex_col()
-            .gap_3()
+        let form_shown = self.sources.is_empty() || self.editing_catalog.is_some() || self.add_form_open;
+        settings_card("Списки каналов")
             .child(
                 div()
-                    .text_base()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Каталоги"),
-            )
-            .child(
-                div()
-                    .text_base()
-                    .text_color(rgb(0xB6C2D2))
+                    .text_lg()
+                    .text_color(rgb(HINT))
                     .child(if self.sources.is_empty() {
-                        "Пока нет ни одного списка каналов. Добавьте первый ниже."
+                        "Пока нет ни одного списка. Ссылку на список каналов даёт ваш провайдер."
                     } else {
-                        "Можно добавить несколько списков: на экране всегда открыт один."
+                        "Можно добавить несколько списков и переключаться между ними."
                     }),
             )
             .children(self.sources.iter().map(|src| {
@@ -217,56 +205,275 @@ impl IptiviApp {
                 let active = self.active_catalog == Some(id);
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
-                    .gap_3()
+                    .gap_4()
+                    .px_5()
+                    .py_3()
+                    .rounded_xl()
+                    .bg(if active { rgb(0x13243D) } else { rgb(0x161D29) })
+                    .border_1()
+                    .border_color(if active { rgb(0x2563EB) } else { rgb(0x1F2735) })
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(240.0))
                             .flex()
                             .flex_col()
                             .child(
                                 div()
-                                    .text_lg()
-                                    .text_color(rgb(0xE2E8F0))
-                                    .child(format!("{}{}", Self::catalog_title(src), if active { "  (открыт)" } else { "" })),
+                                    .text_xl()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xF8FAFC))
+                                    .child(Self::catalog_title(src)),
                             )
-
+                            .when(active, |d| {
+                                d.child(div().text_base().text_color(rgb(0x7DD3FC)).child("▶ Сейчас смотрите"))
+                            }),
                     )
                     .child(
                         div()
                             .flex()
                             .flex_shrink_0()
-                            .gap_2()
+                            .gap_3()
                             .when(!active, |d| {
-                                d.child(self.pill_btn(
-                                    "Открыть",
-                                    false,
+                                d.child(big_btn(
+                                    "Выбрать",
+                                    true,
                                     cx.listener(move |this, _, _, cx| {
                                         this.set_active_catalog(id);
                                         cx.notify();
                                     }),
                                 ))
                             })
-                            .child(self.pill_btn(
+                            .child(big_btn(
                                 "Изменить",
-                                self.editing_catalog == Some(id),
+                                false,
                                 cx.listener(move |this, _, _, cx| {
                                     this.begin_edit_catalog(id);
                                     cx.notify();
                                 }),
-                            ))
+                            )),
                     )
             }))
             .child(
                 div()
-                    .pt_1()
+                    .pt_2()
                     .flex()
-                    .child(self.bar_button("Добавить с телефона", Box::new(|t| t.open_phone_setup()), cx)),
+                    .flex_wrap()
+                    .gap_3()
+                    .child(big_btn(
+                        "Добавить с телефона",
+                        true,
+                        cx.listener(|this, _, _, cx| {
+                            this.open_phone_setup();
+                            cx.notify();
+                        }),
+                    ))
+                    .when(!form_shown, |d| {
+                        d.child(big_btn(
+                            "Ввести ссылку вручную",
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.add_form_open = true;
+                                this.settings_notice = None;
+                                this.settings_scroll.scroll_to_item(1);
+                                cx.notify();
+                            }),
+                        ))
+                    }),
             )
             .into_any_element()
     }
+
+    /// A settings line that unfolds a list below it ("Группы каналов", "Клавиши").
+    pub(super) fn disclosure_row(
+        &self,
+        title: &'static str,
+        hint: String,
+        open: bool,
+        handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> gpui::Div {
+        div()
+            .min_h(px(64.0))
+            .px_5()
+            .py_3()
+            .rounded_xl()
+            .bg(rgb(0x161D29))
+            .hover(|s| s.bg(rgb(0x1E2738)))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap_4()
+            .on_mouse_down(MouseButton::Left, handler)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(0xF8FAFC)).child(title))
+                    .child(div().text_base().text_color(rgb(HINT)).child(hint)),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(0x7DD3FC))
+                    .child(if open { "Скрыть ▲" } else { "Показать ▼" }),
+            )
+    }
+
+    /// The unfolded list of channel groups: one line with a check box per group.
+    pub(super) fn render_groups_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        // Two columns when the settings column is wide enough (it is at most 1100 px).
+        let two = self.last_win_w >= 1100.0;
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_base()
+                    .text_color(rgb(HINT))
+                    .child("Уберите галочку, и группа пропадёт из списка каналов. Нажмите ещё раз, чтобы вернуть."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .children(self.cached_groups.iter().map(|(gname, count)| {
+                        let shown = !self.hidden_groups.contains(gname);
+                        let g = gname.clone();
+                        div()
+                            .w(if two { relative(0.5) } else { relative(1.0) })
+                            .p_1()
+                            .child(
+                                div()
+                                    .min_h(px(52.0))
+                                    .px_4()
+                                    .py_2()
+                                    .rounded_lg()
+                                    .bg(rgb(0x161D29))
+                                    .hover(|s| s.bg(rgb(0x1E2738)))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.toggle_group_hidden(&g);
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(30.0))
+                                            .h(px(30.0))
+                                            .flex_shrink_0()
+                                            .rounded_md()
+                                            .border_2()
+                                            .border_color(if shown { rgb(0x059669) } else { rgb(0x64748B) })
+                                            .bg(if shown { rgb(0x059669) } else { rgb(0x0B0E14) })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_lg()
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(rgb(0xFFFFFF))
+                                            .child(if shown { "✓" } else { "" }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_lg()
+                                            .text_color(if shown { rgb(0xF8FAFC) } else { rgb(0x94A3B8) })
+                                            .child(gname.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_base()
+                                            .text_color(rgb(HINT))
+                                            .child(if shown { count.to_string() } else { "скрыта".to_string() }),
+                                    ),
+                            )
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
+/// Light grey for explanations: readable on the dark background from a sofa.
+pub(super) const HINT: u32 = 0xC0C8D2;
+
+/// One settings section: a big title over a thin line, then its rows.
+pub(super) fn settings_card(title: &'static str) -> gpui::Div {
+    div()
+        .w_full()
+        .max_w(px(1100.0))
+        .flex_shrink_0()
+        .p_6()
+        .rounded_2xl()
+        .bg(rgb(0x111620))
+        .border_1()
+        .border_color(rgb(0x1F2735))
+        .flex()
+        .flex_col()
+        .gap_4()
+        .child(
+            div()
+                .pb_3()
+                .border_b_1()
+                .border_color(rgb(0x2A3446))
+                .text_2xl()
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgb(0xF8FAFC))
+                .child(title),
+        )
+}
+
+/// A big button (56 px high: easy to hit). `filled` is the main action, else an outlined one.
+pub(super) fn big_btn(
+    label: impl Into<SharedString>,
+    filled: bool,
+    handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Div {
+    div()
+        .h(px(56.0))
+        .px_6()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .rounded_xl()
+        .whitespace_nowrap()
+        .text_lg()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(rgb(0xFFFFFF))
+        .cursor_pointer()
+        .when(filled, |d| d.bg(rgb(0x2563EB)).hover(|s| s.bg(rgb(0x3B82F6))))
+        .when(!filled, |d| {
+            d.border_2()
+                .border_color(rgb(0x475569))
+                .hover(|s| s.bg(rgb(0x1E2738)).border_color(rgb(0x94A3B8)))
+        })
+        .on_mouse_down(MouseButton::Left, handler)
+        .child(label.into())
+}
+
+/// One of several choices: the chosen one is filled and starts with a check mark.
+pub(super) fn choice_btn(
+    label: &'static str,
+    chosen: bool,
+    handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Div {
+    big_btn(if chosen { format!("✓ {label}") } else { label.to_string() }, chosen, handler)
 }
 
 #[cfg(test)]

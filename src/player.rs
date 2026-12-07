@@ -404,6 +404,11 @@ impl MpvEngine {
         (pos.max(0.0), dur.max(0.0), cache_dur.max(0.0))
     }
 
+    /// Frames thrown away because the computer did not keep up (since the channel was opened).
+    pub fn dropped_frames(&self) -> i64 {
+        self.mpv.get_property("frame-drop-count").unwrap_or(0)
+    }
+
     pub fn set_volume(&self, vol: i64) {
         let clamped = vol.clamp(0, 150);
         let _ = self.mpv.set_property("volume", clamped);
