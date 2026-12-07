@@ -14,14 +14,14 @@ pub fn build_catchup_url_at(
     }
 
     // Check catchup-days retention window if specified (> 0)
+    let shift_secs = (channel.tvg_shift_hours as i64) * 3600;
     if channel.catchup_days > 0 {
         let min_ts = now_ts - (channel.catchup_days as i64) * 86_400;
-        if program.end_ts < min_ts {
+        if program.end_ts + shift_secs < min_ts {
             return None;
         }
     }
 
-    let shift_secs = (channel.tvg_shift_hours as i64) * 3600;
     let prog_dur = (program.end_ts - program.start_ts).max(60);
     let clamped_offset = offset_secs.clamp(0, prog_dur - 30);
     let start = program.start_ts + shift_secs + clamped_offset;
@@ -105,6 +105,90 @@ pub fn build_catchup_url_at(
             }
         }
     }
+}
+
+/// Every address worth trying for the same moment. Providers differ: the same channel may serve a
+/// real archive only through `archive-S-D.m3u8` or only through `index.m3u8?utc=S&lutc=now`, and a
+/// wrong form silently returns the LIVE stream. The caller probes them and keeps the one that works.
+pub fn candidate_urls(
+    channel: &Channel,
+    program: &EpgProgram,
+    offset_secs: i64,
+    now_ts: i64,
+) -> Vec<String> {
+    let Some(primary) = build_catchup_url_at(channel, program, offset_secs, now_ts) else {
+        return Vec::new();
+    };
+    let mut out = vec![primary];
+    if channel.catchup_source.is_empty() && matches!(channel.catchup, CatchupType::Flussonic) {
+        let shift_secs = (channel.tvg_shift_hours as i64) * 3600;
+        let prog_dur = (program.end_ts - program.start_ts).max(60);
+        let start = program.start_ts + shift_secs + offset_secs.clamp(0, prog_dur - 30);
+        let alt = append_query(&channel.url, &format!("utc={start}&lutc={now_ts}"));
+        if !out.contains(&alt) {
+            out.push(alt);
+        }
+    }
+    out
+}
+
+/// A time (unix seconds) written into a segment address: 13 digits (ms) or 10 digits (s).
+fn digits_to_secs(name: &str) -> Option<i64> {
+    let mut run = String::new();
+    for c in name.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_digit() {
+            run.push(c);
+            continue;
+        }
+        let v = match run.len() {
+            13 => run.parse::<i64>().ok().map(|v| v / 1000),
+            10 => run.parse::<i64>().ok(),
+            _ => None,
+        };
+        if v.is_some_and(|t| (1_000_000_000..4_000_000_000).contains(&t)) {
+            return v;
+        }
+        run.clear();
+    }
+    None
+}
+
+/// Wall-clock time of the first segment of a playlist (PROGRAM-DATE-TIME, or a time in the
+/// first segment address). `None` when the playlist does not say.
+pub fn playlist_start_ts(text: &str) -> Option<i64> {
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("#EXT-X-PROGRAM-DATE-TIME:") {
+            if let Ok(dt) = DateTime::parse_from_rfc3339(v.trim()) {
+                return Some(dt.timestamp());
+            }
+        }
+    }
+    let first = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#'))?;
+    let name = first.split('?').next().unwrap_or(first).rsplit('/').next().unwrap_or(first);
+    digits_to_secs(name)
+}
+
+/// Which probed address to play. `probed` is (address, time of its first segment).
+/// A real archive starts near the wanted moment; an address that returns "now" is the live stream.
+/// `None` = the provider has no recording for that moment.
+pub fn choose_candidate(probed: &[(String, Option<i64>)], want_ts: i64) -> Option<usize> {
+    const TOLERANCE: i64 = 90;
+    // The CLOSEST start wins: the live stream's first segment is only about a minute behind
+    // "now", which would pass for a short rewind if the first acceptable address were taken.
+    if let Some((i, _)) = probed
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, ts))| ts.map(|t| (i, (t - want_ts).abs())))
+        .filter(|(_, diff)| *diff <= TOLERANCE)
+        .min_by_key(|(_, diff)| *diff)
+    {
+        return Some(i);
+    }
+    // Nobody could tell (unknown naming): trust the primary address.
+    if probed.iter().all(|(_, ts)| ts.is_none()) && !probed.is_empty() {
+        return Some(0);
+    }
+    None
 }
 
 /// Builds a catch-up (archive) playback URL starting from the beginning of `program`.
@@ -240,5 +324,58 @@ mod tests {
             url,
             "http://example.com/live/ch1/archive-1700000900-2700.m3u8"
         );
+    }
+
+    #[test]
+    fn playlist_start_from_segment_name_or_date_time() {
+        let live = "#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:10.0,\nhttp://h:80/iptv/K/106/1796649555000.ts?sig=abc123\n";
+        assert_eq!(playlist_start_ts(live), Some(1_796_649_555));
+        let secs = "#EXTM3U\n#EXTINF:6,\nseg_1796649555.ts\n";
+        assert_eq!(playlist_start_ts(secs), Some(1_796_649_555));
+        let dated = "#EXTM3U\n#EXT-X-PROGRAM-DATE-TIME:2026-12-07T13:19:15Z\n#EXTINF:6,\nchunk-0001.ts\n";
+        assert_eq!(playlist_start_ts(dated), Some(1_796_649_555));
+        assert_eq!(playlist_start_ts("#EXTM3U\n#EXTINF:6,\nchunk-0001.ts\n"), None);
+    }
+
+    #[test]
+    fn archive_form_that_returns_live_is_rejected() {
+        let want = 1_796_645_400;
+        let live = ("a".to_string(), Some(want + 4_185)); // archive-S-D form answered with "now"
+        let real = ("b".to_string(), Some(want + 5)); // ?utc=S form
+        assert_eq!(choose_candidate(&[live.clone(), real.clone()], want), Some(1));
+        // a short rewind: live starts ~45 s away, the real archive ~5 s away: the real one is chosen
+        let now_want = 1_796_649_600;
+        let live_now = ("live".to_string(), Some(now_want + 45));
+        let real_now = ("real".to_string(), Some(now_want + 5));
+        assert_eq!(choose_candidate(&[live_now, real_now], now_want), Some(1));
+        assert_eq!(choose_candidate(&[real.clone(), live.clone()], want), Some(0));
+        assert_eq!(choose_candidate(&[live], want), None); // no recording at all
+        assert_eq!(choose_candidate(&[("a".into(), None), ("b".into(), None)], want), Some(0));
+        assert_eq!(choose_candidate(&[], want), None);
+    }
+
+    #[test]
+    fn flussonic_without_template_offers_both_forms() {
+        let ch = Channel {
+            id: 1,
+            source_id: 1,
+            name: "X".into(),
+            group_title: String::new(),
+            url: "http://h/iptv/K/106/index.m3u8".into(),
+            tvg_id: String::new(),
+            tvg_name: String::new(),
+            tvg_logo: String::new(),
+            tvg_shift_hours: 0,
+            catchup: CatchupType::Flussonic,
+            catchup_source: String::new(),
+            catchup_days: 7,
+            is_favorite: false,
+            sort_order: 0,
+        };
+        let p = EpgProgram { id: 0, channel_tvg_id: String::new(), title: "t".into(), description: String::new(), category: String::new(), start_ts: 1_000_000, end_ts: 1_003_000 };
+        let c = candidate_urls(&ch, &p, 0, 1_005_000);
+        assert_eq!(c.len(), 2);
+        assert!(c[0].contains("archive-1000000-3000.m3u8"));
+        assert!(c[1].ends_with("index.m3u8?utc=1000000&lutc=1005000"));
     }
 }

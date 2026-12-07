@@ -3,20 +3,29 @@
 //! name and kind visible, so nobody has to guess what they are watching.
 
 use super::*;
-/// A readable catalog name from where the list came from: "example.com" or the file name.
+/// A first name for a list nobody named: the file name for a local file, else "Мои каналы".
+/// (Never taken from the web address: it is the provider's site and may contain a secret.)
 pub(super) fn catalog_name_from_location(loc: &str) -> String {
     let loc = loc.trim();
-    let name = if loc.starts_with("http://") || loc.starts_with("https://") {
-        loc.split('/').nth(2).unwrap_or("").trim_start_matches("www.").to_string()
-    } else {
-        std::path::Path::new(loc)
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    };
-    // Credentials in an address (user:pass@host) must never become a visible name.
-    let name = name.rsplit('@').next().unwrap_or("").split(':').next().unwrap_or("").to_string();
-    if name.is_empty() { "Список каналов".to_string() } else { name }
+    if loc.starts_with("http://") || loc.starts_with("https://") {
+        return "Мои каналы".to_string();
+    }
+    std::path::Path::new(loc)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Мои каналы".to_string())
+}
+
+/// `base`, or `base 2`, `base 3`... when other catalogs already use the name.
+pub(super) fn unique_name(base: &str, taken: &[String]) -> String {
+    let mut name = base.to_string();
+    let mut n = 2;
+    while taken.iter().any(|t| *t == name) {
+        name = format!("{base} {n}");
+        n += 1;
+    }
+    name
 }
 
 impl IptiviApp {
@@ -32,7 +41,7 @@ impl IptiviApp {
             return;
         }
         if let Ok(guard) = self.db.lock() {
-            for (id, mut name) in todo {
+            for (id, base) in todo {
                 let taken: Vec<String> = guard
                     .list_sources()
                     .unwrap_or_default()
@@ -40,13 +49,7 @@ impl IptiviApp {
                     .filter(|s| s.id != id)
                     .map(|s| s.name)
                     .collect();
-                let base = name.clone();
-                let mut n = 2;
-                while taken.contains(&name) {
-                    name = format!("{base} {n}");
-                    n += 1;
-                }
-                guard.rename_catalog(id, &name);
+                guard.rename_catalog(id, &unique_name(&base, &taken));
             }
             self.sources = guard.list_sources().unwrap_or_default();
         }
@@ -57,7 +60,11 @@ impl IptiviApp {
 
     /// "Zala" / "Мои каналы (список каналов)": name and kind in one short line.
     pub(super) fn catalog_title(src: &PlaylistSource) -> String {
-        format!("{} · {}", src.name, src.kind.label())
+        // A plain list needs no label; a provider account says what it is.
+        match src.kind {
+            crate::models::CatalogKind::Iptv => src.name.clone(),
+            other => format!("{} · {}", src.name, other.label()),
+        }
     }
 
     /// Loads the channels of the active catalog. Everything else (home, search, groups, guide)
@@ -81,6 +88,7 @@ impl IptiviApp {
             return;
         }
         self.save_resume_now();
+        self.cancel_archive_search();
         self.active_catalog = Some(id);
         if let Ok(guard) = self.db.lock() {
             let _ = guard.save_setting("active_catalog", &id.to_string());
@@ -112,8 +120,60 @@ impl IptiviApp {
         self.set_active_catalog(next);
     }
 
+    /// Loads a catalog into the add/edit form.
+    pub(super) fn begin_edit_catalog(&mut self, id: i64) {
+        let Some(src) = self.sources.iter().find(|s| s.id == id).cloned() else {
+            return;
+        };
+        self.editing_catalog = Some(id);
+        self.catalog_name_input = src.name;
+        self.m3u_input = src.m3u_location;
+        self.xmltv_input = src.xmltv_location;
+        self.settings_notice = None;
+        self.focused_input = FocusedInput::None;
+        // The form is the card right below the list of catalogs.
+        self.settings_scroll.scroll_to_item(1);
+    }
+
+    pub(super) fn cancel_edit_catalog(&mut self) {
+        self.editing_catalog = None;
+        self.catalog_name_input.clear();
+        self.m3u_input.clear();
+        self.xmltv_input.clear();
+        self.settings_notice = None;
+    }
+
+    /// Download the list again (same addresses).
+    pub(super) fn refresh_catalog(&mut self, id: i64) {
+        let Some(src) = self.sources.iter().find(|s| s.id == id).cloned() else {
+            return;
+        };
+        self.editing_catalog = Some(id);
+        self.catalog_name_input = src.name;
+        self.m3u_input = src.m3u_location;
+        self.xmltv_input = src.xmltv_location;
+        self.start_import();
+    }
+
+    /// Deleting asks twice: the second press within 5 seconds really deletes.
+    pub(super) fn request_delete_catalog(&mut self, id: i64) {
+        let now = Self::now_ts();
+        if matches!(self.pending_delete, Some((pid, until)) if pid == id && until >= now) {
+            self.pending_delete = None;
+            if self.editing_catalog == Some(id) {
+                self.cancel_edit_catalog();
+            }
+            self.remove_catalog(id);
+        } else {
+            self.pending_delete = Some((id, now + 5));
+        }
+    }
+
     pub(super) fn remove_catalog(&mut self, id: i64) {
         let was_active = self.active_catalog == Some(id);
+        if was_active {
+            self.cancel_archive_search();
+        }
         if let Ok(mut guard) = self.db.lock() {
             if let Err(e) = guard.delete_catalog(id) {
                 self.status_msg = e;
@@ -130,54 +190,6 @@ impl IptiviApp {
         }
         self.reload_channels();
         self.status_msg = "Каталог удалён".to_string();
-    }
-
-    /// Row of big tabs on the home screen: one per catalog, the open one is highlighted.
-    pub(super) fn render_catalog_tabs(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if self.sources.is_empty() {
-            return div().into_any_element();
-        }
-        div()
-            .px_8()
-            .pb_3()
-            .flex()
-            .items_center()
-            .gap_3()
-            .child(div().text_lg().text_color(rgb(0x94A3B8)).child("Каталог:"))
-            .children(self.sources.iter().map(|src| {
-                let id = src.id;
-                let active = self.active_catalog == Some(id);
-                div()
-                    .px_5()
-                    .py_2()
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .bg(if active { rgb(0x2563EB) } else { rgb(0x1B2434) })
-                    .border_2()
-                    .border_color(if active { rgb(0x7DD3FC) } else { rgb(0x273244) })
-                    .hover(|s| s.bg(if active { rgb(0x3B82F6) } else { rgb(0x273244) }))
-                    .cursor_pointer()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xFFFFFF))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.set_active_catalog(id);
-                            cx.notify();
-                        }),
-                    )
-                    .child(src.name.clone())
-                    .child(
-                        div()
-                            .text_base()
-                            .text_color(if active { rgb(0xDBEAFE) } else { rgb(0x94A3B8) })
-                            .child(src.kind.label()),
-                    )
-            }))
-            .into_any_element()
     }
 
     /// Settings card: the list of catalogs with "open" and "delete".
@@ -207,6 +219,8 @@ impl IptiviApp {
                 let id = src.id;
                 let active = self.active_catalog == Some(id);
                 let detail = src.m3u_location.split('/').nth(2).unwrap_or("").to_string();
+                let confirm_delete =
+                    matches!(self.pending_delete, Some((pid, until)) if pid == id && until >= Self::now_ts());
                 div()
                     .flex()
                     .items_center()
@@ -226,24 +240,46 @@ impl IptiviApp {
                             )
                             .child(div().text_base().text_color(rgb(0x94A3B8)).child(detail)),
                     )
-                    .when(!active, |d| {
-                        d.child(self.pill_btn(
-                            "Открыть",
-                            false,
-                            cx.listener(move |this, _, _, cx| {
-                                this.set_active_catalog(id);
-                                cx.notify();
-                            }),
-                        ))
-                    })
-                    .child(self.pill_btn(
-                        "Удалить",
-                        false,
-                        cx.listener(move |this, _, _, cx| {
-                            this.remove_catalog(id);
-                            cx.notify();
-                        }),
-                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .gap_2()
+                            .when(!active, |d| {
+                                d.child(self.pill_btn(
+                                    "Открыть",
+                                    false,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.set_active_catalog(id);
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
+                            .child(self.pill_btn(
+                                "Изменить",
+                                self.editing_catalog == Some(id),
+                                cx.listener(move |this, _, _, cx| {
+                                    this.begin_edit_catalog(id);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(self.pill_btn(
+                                "Обновить",
+                                false,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.refresh_catalog(id);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(self.pill_btn(
+                                if confirm_delete { "Точно удалить?" } else { "Удалить" },
+                                confirm_delete,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.request_delete_catalog(id);
+                                    cx.notify();
+                                }),
+                            )),
+                    )
             }))
             .into_any_element()
     }
@@ -251,13 +287,20 @@ impl IptiviApp {
 
 #[cfg(test)]
 mod tests {
-    use super::catalog_name_from_location as name;
+    use super::{catalog_name_from_location as name, unique_name};
 
     #[test]
-    fn names_come_from_the_address_without_secrets() {
-        assert_eq!(name("http://www.example.com/playlists/abc123secret/p.m3u8"), "example.com");
-        assert_eq!(name("https://user:pass@tv.example.org/x.m3u"), "tv.example.org");
+    fn names_never_come_from_the_web_address() {
+        assert_eq!(name("http://www.example.com/playlists/abc123secret/p.m3u8"), "Мои каналы");
+        assert_eq!(name("https://user:pass@tv.example.org/x.m3u"), "Мои каналы");
         assert_eq!(name("/home/me/Documents/my tv.m3u"), "my tv");
-        assert_eq!(name(""), "Список каналов");
+        assert_eq!(name(""), "Мои каналы");
+    }
+
+    #[test]
+    fn same_name_gets_a_number() {
+        let taken = vec!["Мои каналы".to_string(), "Мои каналы 2".to_string()];
+        assert_eq!(unique_name("Мои каналы", &taken), "Мои каналы 3");
+        assert_eq!(unique_name("Дом", &taken), "Дом");
     }
 }

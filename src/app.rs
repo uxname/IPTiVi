@@ -1,4 +1,6 @@
+mod archive;
 mod catalog_view;
+mod chrome;
 mod home_view;
 mod phone_view;
 
@@ -44,6 +46,7 @@ enum ActiveView {
 enum FocusedInput {
     None,
     Search,
+    CatalogName,
     M3uInput,
     XmltvInput,
     XtreamServer,
@@ -110,14 +113,29 @@ pub struct IptiviApp {
     archive_end_ts: i64,
     /// Channel url and programme of the running archive (for "continue watching" and "from the start").
     archive_ctx: Option<(String, EpgProgram)>,
+    /// Filled by the background search for a working archive address (see `app/archive.rs`).
+    archive_ready: Arc<Mutex<Option<archive::ArchiveReady>>>,
+    archive_gen: Arc<std::sync::atomic::AtomicU64>,
+    archive_pending: bool,
+    /// When the pause started and which wall-clock moment was on screen then.
+    pause_started_ts: Option<i64>,
+    paused_at_wall: Option<i64>,
+    last_archive_wall: i64,
+    archive_retry_ts: i64,
+    /// After a rewind inside the buffer: (position before, seconds asked, when).
+    seek_check: Option<(f64, f64, std::time::Instant)>,
     home_cfg: home_view::HomeConfig,
     home_rows: Vec<home_view::HomeRow>,
     home_focus: (usize, usize),
     home_seed: u64,
+    home_facts: Vec<crate::home::Fact>,
+    /// Programme guide: the list takes the whole screen (no video), for reading long titles.
+    epg_expanded: bool,
+    home_fact_idx: usize,
     home_scroll: ScrollHandle,
     home_shelves: Vec<ScrollHandle>,
-    /// Channel url, start time, already counted in the statistics.
-    watch_started: Option<(String, i64, bool)>,
+    /// What is being watched now (counted in the statistics after two minutes).
+    watch_started: Option<home_view::WatchSession>,
     logos_dirty: Arc<AtomicBool>,
     last_epg_refresh_ts: i64,
     last_resume_save: i64,
@@ -126,6 +144,15 @@ pub struct IptiviApp {
     settings_scroll: ScrollHandle,
     /// Id of the catalog (source) whose channels are on screen.
     active_catalog: Option<i64>,
+    /// Name field of the add/edit form and the catalog being edited (None = adding a new one).
+    catalog_name_input: String,
+    editing_catalog: Option<i64>,
+    /// The running load was started by the viewer (not by the automatic refresh).
+    import_manual: bool,
+    /// Catalog whose "delete" was pressed once (confirmed by a second press within 5 s).
+    pending_delete: Option<(i64, i64)>,
+    /// A line in the settings screen: what went wrong or what is happening.
+    settings_notice: Option<String>,
     phone_setup: Option<crate::phone_setup::PhoneSetup>,
     phone_qr: Option<phone_view::QrGrid>,
     phone_error: Option<String>,
@@ -258,8 +285,19 @@ impl IptiviApp {
             archive_start_ts: None,
             archive_end_ts: 0,
             archive_ctx: None,
+            archive_ready: Arc::new(Mutex::new(None)),
+            archive_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            archive_pending: false,
+            pause_started_ts: None,
+            paused_at_wall: None,
+            last_archive_wall: 0,
+            archive_retry_ts: 0,
+            seek_check: None,
             home_cfg,
             home_rows: Vec::new(),
+            home_facts: Vec::new(),
+            epg_expanded: false,
+            home_fact_idx: 0,
             home_focus: (0, 0),
             home_seed: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -274,6 +312,11 @@ impl IptiviApp {
             settings_return: ActiveView::Player,
             settings_scroll: ScrollHandle::new(),
             active_catalog,
+            catalog_name_input: String::new(),
+            editing_catalog: None,
+            import_manual: false,
+            pending_delete: None,
+            settings_notice: None,
             phone_setup: None,
             phone_qr: None,
             phone_error: None,
@@ -294,9 +337,6 @@ impl IptiviApp {
                 "Не удалось открыть файл с настройками. Плеер работает, но после закрытия ничего не сохранится."
                     .to_string(),
             );
-        }
-        if app.home_cfg.start_fullscreen {
-            window.toggle_fullscreen();
         }
         if init_view == Some("phone") {
             app.open_phone_setup();
@@ -321,6 +361,15 @@ impl IptiviApp {
                     let imported = app.poll_import_result();
                     app.maybe_run_maintenance();
                     app.track_watch();
+                    let delete_expired = match app.pending_delete {
+                        Some((_, until)) if until < Self::now_ts() => {
+                            app.pending_delete = None;
+                            true
+                        }
+                        _ => false,
+                    };
+                    let archive_ready = app.poll_archive_ready();
+                    app.track_archive();
                     let phone_got = app.poll_phone_setup();
                     let tick_now = Self::now_ts();
                     if app.is_playing_archive && tick_now - app.last_resume_save >= 10 {
@@ -376,6 +425,8 @@ impl IptiviApp {
                             .map(|m| m.playback_progress().1 > 1.0)
                             .unwrap_or(false);
                     if imported
+                        || delete_expired
+                        || archive_ready
                         || phone_got
                         || logos_ready
                         || raise_now
@@ -426,7 +477,9 @@ impl IptiviApp {
         let Some(surface) = &self.x11_surface else {
             return;
         };
-        if matches!(self.active_view, ActiveView::Settings | ActiveView::Home | ActiveView::Phone) {
+        if matches!(self.active_view, ActiveView::Settings | ActiveView::Home | ActiveView::Phone)
+            || (self.active_view == ActiveView::EpgGrid && self.epg_expanded)
+        {
             surface.set_bounds(0, 0, 1, 1, false, 0);
             return;
         }
@@ -644,6 +697,7 @@ impl IptiviApp {
         } else {
             format!("http://{base}")
         };
+        let (user, pass) = (pct_encode(user), pct_encode(pass));
         self.m3u_input = format!(
             "{normalized_base}/get.php?username={user}&password={pass}&type=m3u_plus&output=ts"
         );
@@ -661,12 +715,13 @@ impl IptiviApp {
             }
         }
         self.save_resume_now();
+        self.cancel_archive_search();
         self.selected_channel_id = Some(channel_id);
         self.paused = false;
         self.is_playing_archive = false;
         self.archive_start_ts = None;
         self.archive_ctx = None;
-        self.watch_started = Some((ch.url.clone(), Self::now_ts(), false));
+        self.watch_started = Some(home_view::WatchSession::new(&ch.url, Self::now_ts()));
         self.inspected_epg = None;
         self.archive_minute_offset = 0;
         self.last_buffering = false;
@@ -733,13 +788,73 @@ impl IptiviApp {
     }
 
     fn toggle_pause(&mut self) {
-        if let Some(mpv) = &self.mpv {
-            self.paused = mpv.toggle_pause_timeshift();
-            self.status_msg = if self.paused {
-                "Пауза: можно перемотать назад".to_string()
+        let Some(mpv) = self.mpv.clone() else {
+            return;
+        };
+        let now = Self::now_ts();
+        if !self.paused {
+            // Remember which moment of the broadcast was on screen: a long pause is continued from it.
+            self.pause_started_ts = Some(now);
+            self.paused_at_wall = Some(if self.is_playing_archive {
+                self.archive_wall_pos().unwrap_or(now)
             } else {
-                "Воспроизведение".to_string()
-            };
+                now
+            });
+            self.paused = mpv.toggle_pause_timeshift();
+            self.status_msg = "Пауза: можно перемотать назад".to_string();
+            return;
+        }
+        let elapsed = now - self.pause_started_ts.take().unwrap_or(now);
+        let at_wall = self.paused_at_wall.take();
+        let (_, _, buffered) = mpv.playback_progress();
+        self.paused = mpv.toggle_pause_timeshift();
+        self.status_msg = "Воспроизведение".to_string();
+        let (Some(ch), Some(at)) = (self.selected_channel(), at_wall) else {
+            return;
+        };
+        let has_archive = ch.has_archive();
+        if self.is_playing_archive {
+            // The provider's playlist is a moving window: after a long pause open it again at the same moment.
+            if elapsed >= 30 {
+                self.show_hint("Продолжаем с того места, где вы остановились");
+                self.seek_to_wall(&ch, at);
+            }
+        } else if elapsed >= 15 && (buffered as i64) < elapsed - 2 {
+            if has_archive {
+                // The live buffer cannot hold such a pause, the archive can.
+                self.show_hint("Продолжаем с места паузы, из архива");
+                self.seek_to_wall(&ch, at);
+            } else {
+                self.show_hint(&format!(
+                    "Пауза была долгой: сохранилось только {} с, потом включится прямой эфир (архива у канала нет)",
+                    buffered as i64
+                ));
+            }
+        }
+    }
+
+    /// "Where is this channel in the list?": clears the search, opens the list and scrolls to it.
+    fn locate_selected_channel(&mut self) {
+        let Some(ch) = self.selected_channel() else {
+            self.show_hint("Сначала включите какой-нибудь канал");
+            return;
+        };
+        self.search_query.clear();
+        self.show_group_picker = false;
+        self.sidebar_visible = true;
+        // A channel in a hidden group is not in "All": open its own group instead.
+        self.group_filter = if self.hidden_groups.contains(&ch.group_title) {
+            GroupFilter::Group(ch.group_title.clone())
+        } else {
+            GroupFilter::All
+        };
+        self.rebuild_filtered_cache();
+        match self.cached_filtered.iter().position(|&i| self.channels[i].id == ch.id) {
+            Some(idx) => {
+                self.channels_scroll_handle.scroll_to_item(idx, ScrollStrategy::Center);
+                self.show_hint(&format!("Канал «{}» найден в списке слева", ch.name));
+            }
+            None => self.show_hint("Этого канала нет в открытом каталоге"),
         }
     }
 
@@ -770,136 +885,6 @@ impl IptiviApp {
             .cloned()
     }
 
-    /// Remembers which archive programme runs and from which wall-clock second it started.
-    fn note_archive(&mut self, ch: &Channel, prog: &EpgProgram, start_ts: i64) {
-        let shift = (ch.tvg_shift_hours as i64) * 3600;
-        self.archive_start_ts = Some(start_ts);
-        self.archive_end_ts = prog.end_ts + shift;
-        self.archive_ctx = Some((ch.url.clone(), prog.clone()));
-    }
-
-    /// Same as `note_archive` for places that only know the channel id and the offset.
-    fn note_archive_by_id(&mut self, ch_id: i64, prog: &EpgProgram, offset_s: i64) {
-        let Some(ch) = self.channels.iter().find(|c| c.id == ch_id).cloned() else {
-            return;
-        };
-        let shift = (ch.tvg_shift_hours as i64) * 3600;
-        let dur = (prog.end_ts - prog.start_ts).max(60);
-        let start = prog.start_ts + shift + offset_s.clamp(0, dur - 30);
-        self.note_archive(&ch, prog, start);
-    }
-
-    /// Starts an archive stream of `prog` at `offset_s`; explains to the viewer when impossible.
-    fn start_archive_at(&mut self, ch: &Channel, prog: &EpgProgram, offset_s: i64) -> bool {
-        let now = Self::now_ts();
-        let Some(url) = build_catchup_url_at(ch, prog, offset_s, now) else {
-            let msg = if ch.catchup == CatchupType::None && ch.catchup_source.is_empty() {
-                "У этого канала нет архива: назад перемотать нельзя".to_string()
-            } else {
-                format!(
-                    "Эта передача слишком давно: архив хранится {} дн.",
-                    ch.catchup_days.max(1)
-                )
-            };
-            self.show_hint(&msg);
-            return false;
-        };
-        let shift = (ch.tvg_shift_hours as i64) * 3600;
-        let dur = (prog.end_ts - prog.start_ts).max(60);
-        let start = prog.start_ts + shift + offset_s.clamp(0, dur - 30);
-        self.save_resume_now();
-        self.note_archive(ch, prog, start);
-        if let Some(m) = &self.mpv {
-            m.play_archive(&url);
-        }
-        self.is_playing_archive = true;
-        self.paused = false;
-        self.hint = None;
-        self.status_msg = format!("Архив: {} ({})", prog.title, Self::format_hhmm(start));
-        self.trigger_auto_osd(4);
-        true
-    }
-
-    /// Rewind by `secs`: inside the archive or the pause buffer it is a plain seek; in live TV
-    /// it opens the archive at the moment `secs` ago (possibly in the previous programme).
-    fn seek_back(&mut self, secs: i64) {
-        let Some(ch) = self.selected_channel() else {
-            return;
-        };
-        if self.is_playing_archive || self.paused {
-            if let Some(m) = &self.mpv {
-                m.seek_relative(-secs);
-            }
-            self.trigger_auto_osd(4);
-            return;
-        }
-        let now = Self::now_ts();
-        let shift = (ch.tvg_shift_hours as i64) * 3600;
-        let target = now - secs;
-        let found = self.db.lock().ok().and_then(|g| {
-            g.get_epg_for_channel(&ch.tvg_id, target - shift - 1, target - shift + 1)
-                .ok()
-        });
-        let Some(prog) = found.and_then(|v| {
-            v.into_iter()
-                .find(|p| p.start_ts + shift <= target && p.end_ts + shift > target)
-        }) else {
-            self.show_hint("Нет данных о передачах: назад перемотать нельзя");
-            return;
-        };
-        let offset = target - (prog.start_ts + shift);
-        self.start_archive_at(&ch, &prog, offset);
-    }
-
-    /// "From the beginning of this programme": the one rewind almost everybody wants.
-    fn restart_programme(&mut self) {
-        let Some(ch) = self.selected_channel() else {
-            return;
-        };
-        let prog = if self.is_playing_archive {
-            self.archive_ctx.as_ref().map(|(_, p)| p.clone())
-        } else {
-            self.current_and_next(&ch).0.cloned()
-        };
-        match prog {
-            Some(p) => {
-                self.start_archive_at(&ch, &p, 0);
-            }
-            None => self.show_hint("Нет данных о передаче: не знаем, где у неё начало"),
-        }
-    }
-
-    /// Forward by `secs`: only possible inside an archive or the pause buffer, and never
-    /// beyond what has already been aired; at that edge we go back to live TV.
-    fn seek_forward(&mut self, secs: i64) {
-        if !(self.is_playing_archive || self.paused) {
-            self.show_hint("Это прямой эфир: вперёд перематывать нельзя");
-            return;
-        }
-        let (pos, dur, _) = self
-            .mpv
-            .as_ref()
-            .map(|m| m.playback_progress())
-            .unwrap_or((0.0, 0.0, 0.0));
-        if self.is_playing_archive {
-            let mut limit = if dur > 1.0 { dur } else { f64::MAX };
-            if let (Some(origin), true) = (self.archive_start_ts, self.archive_end_ts > Self::now_ts()) {
-                limit = limit.min((Self::now_ts() - origin) as f64);
-            }
-            if pos + secs as f64 >= limit - 3.0 {
-                if let Some(id) = self.selected_channel_id {
-                    self.tune_channel_by_id(id);
-                    self.show_hint("Вы догнали прямой эфир");
-                }
-                return;
-            }
-        }
-        if let Some(m) = &self.mpv {
-            m.seek_relative(secs);
-        }
-        self.trigger_auto_osd(4);
-    }
-
     fn toggle_osd(&mut self) {
         self.osd_visible = !self.osd_visible;
         self.osd_hide_at_ts = None;
@@ -922,9 +907,47 @@ impl IptiviApp {
         let m3u_loc = self.m3u_input.trim().to_string();
         let xml_loc = self.xmltv_input.trim().to_string();
         if m3u_loc.is_empty() && xml_loc.is_empty() {
-            self.status_msg = "Укажите адрес списка каналов или телепрограммы".to_string();
+            self.settings_notice = Some("Укажите адрес списка каналов (или телепрограммы)".to_string());
             return;
         }
+        let acceptable = |loc: &str| {
+            loc.is_empty()
+                || crate::phone_setup::valid_location(loc)
+                || std::path::Path::new(loc).is_file()
+        };
+        if !acceptable(&m3u_loc) || !acceptable(&xml_loc) {
+            self.settings_notice = Some(
+                "Адрес должен начинаться с http:// или https://, либо указывать на существующий файл".to_string(),
+            );
+            return;
+        }
+        let editing = self.editing_catalog;
+        // Adding the same address again would silently rename the existing list.
+        if editing.is_none()
+            && !m3u_loc.is_empty()
+            && self.sources.iter().any(|s| s.m3u_location == m3u_loc)
+        {
+            self.settings_notice = Some(
+                "Такой список уже добавлен. Чтобы поменять его, нажмите «Изменить» рядом с ним".to_string(),
+            );
+            return;
+        }
+        let name = {
+            let typed = self.catalog_name_input.trim();
+            if !typed.is_empty() {
+                typed.to_string()
+            } else {
+                let taken: Vec<String> = self
+                    .sources
+                    .iter()
+                    .filter(|s| Some(s.id) != editing)
+                    .map(|s| s.name.clone())
+                    .collect();
+                catalog_view::unique_name(&catalog_view::catalog_name_from_location(&m3u_loc), &taken)
+            }
+        };
+        self.settings_notice = None;
+        self.import_manual = true;
         if self
             .import_in_progress
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -952,7 +975,12 @@ impl IptiviApp {
                 let mut import_sid = 0i64;
                 if !m3u_loc.is_empty() {
                     let reader = open_location_reader(&m3u_loc)?;
-                    let sid = idb.upsert_source(&catalog_view::catalog_name_from_location(&m3u_loc), &m3u_loc, &xml_loc, Self::now_ts())?;
+                    // Editing: the new address is saved only now that it answered, so a typo
+                    // never replaces a working link.
+                    if let Some(id) = editing {
+                        idb.update_source(id, &name, &m3u_loc, &xml_loc)?;
+                    }
+                    let sid = idb.upsert_source(&name, &m3u_loc, &xml_loc, Self::now_ts())?;
                     import_sid = sid;
                     let (count, epg_hdr) = idb.import_m3u_atomic(sid, reader)?;
                     auto_epg = epg_hdr;
@@ -998,33 +1026,41 @@ impl IptiviApp {
         };
         match res {
             Ok(msg) => {
+                let manual = std::mem::take(&mut self.import_manual);
                 self.status_msg = msg;
                 if let Ok(guard) = self.db.lock() {
                     self.sources = guard.list_sources().unwrap_or_default();
                 }
-                // A person who just loaded a list wants to see exactly that catalog.
+                // Only the viewer's own load switches the catalog and goes to the dashboard;
+                // an automatic refresh must not move anybody away from what they are doing.
                 let loaded = self.m3u_input.trim().to_string();
-                if let Some(id) = self.sources.iter().find(|s| !loaded.is_empty() && s.m3u_location == loaded).map(|s| s.id) {
-                    self.active_catalog = Some(id);
-                    if let Ok(guard) = self.db.lock() {
-                        let _ = guard.save_setting("active_catalog", &id.to_string());
-                    }
+                let target = manual
+                    .then(|| self.sources.iter().find(|s| !loaded.is_empty() && s.m3u_location == loaded).map(|s| s.id))
+                    .flatten();
+                match target {
+                    Some(id) if self.active_catalog != Some(id) => self.set_active_catalog(id),
+                    _ => self.reload_channels(),
                 }
-                self.reload_channels();
-                self.rebuild_all_caches();
-                self.refresh_epg_window();
-                // Only a person waiting for the result is taken to the dashboard; a background
-                // refresh must not pull anybody away from what they are doing.
-                if matches!(self.active_view, ActiveView::Settings | ActiveView::Phone) {
+                if manual && matches!(self.active_view, ActiveView::Settings | ActiveView::Phone) {
                     self.open_home();
                 } else if self.active_view == ActiveView::Home {
                     self.rebuild_home();
                 }
                 self.home_notice = Some(format!("Готово. {}", self.status_msg));
+                self.settings_notice = Some(self.status_msg.clone());
+                if manual {
+                    // The form must not keep the old link: it contains the secret key.
+                    self.editing_catalog = None;
+                    self.catalog_name_input.clear();
+                    self.m3u_input.clear();
+                    self.xmltv_input.clear();
+                }
             }
             Err(err) => {
-                self.status_msg = format!("Ошибка импорта (старая база сохранена): {err}");
+                self.import_manual = false;
+                self.status_msg = format!("Ошибка загрузки (прежний список сохранён): {err}");
                 self.home_notice = Some(self.status_msg.clone());
+                self.settings_notice = Some(self.status_msg.clone());
             }
         }
         true
@@ -1177,6 +1213,7 @@ impl IptiviApp {
                 self.search_query.push_str(clean);
                 self.rebuild_filtered_cache();
             }
+            FocusedInput::CatalogName => self.catalog_name_input.push_str(clean),
             FocusedInput::M3uInput => self.m3u_input.push_str(clean),
             FocusedInput::XmltvInput => self.xmltv_input.push_str(clean),
             FocusedInput::XtreamServer => self.xtream_server.push_str(clean),
@@ -1192,6 +1229,7 @@ impl IptiviApp {
                 self.search_query.clear();
                 self.rebuild_filtered_cache();
             }
+            FocusedInput::CatalogName => self.catalog_name_input.clear(),
             FocusedInput::M3uInput => self.m3u_input.clear(),
             FocusedInput::XmltvInput => self.xmltv_input.clear(),
             FocusedInput::XtreamServer => self.xtream_server.clear(),
@@ -1240,6 +1278,9 @@ impl IptiviApp {
                                 self.search_query.pop();
                                 self.rebuild_filtered_cache();
                             }
+                            FocusedInput::CatalogName => {
+                                self.catalog_name_input.pop();
+                            }
                             FocusedInput::M3uInput => {
                                 self.m3u_input.pop();
                             }
@@ -1264,6 +1305,7 @@ impl IptiviApp {
                 "enter" => {
                     if self.focused_input == FocusedInput::M3uInput
                         || self.focused_input == FocusedInput::XmltvInput
+                        || self.focused_input == FocusedInput::CatalogName
                     {
                         self.start_import();
                     } else if self.focused_input == FocusedInput::XtreamServer
@@ -1284,6 +1326,7 @@ impl IptiviApp {
                                     self.search_query.push_str(ch);
                                     self.rebuild_filtered_cache();
                                 }
+                                FocusedInput::CatalogName => self.catalog_name_input.push_str(ch),
                                 FocusedInput::M3uInput => self.m3u_input.push_str(ch),
                                 FocusedInput::XmltvInput => self.xmltv_input.push_str(ch),
                                 FocusedInput::XtreamServer => self.xtream_server.push_str(ch),
@@ -1365,6 +1408,7 @@ impl IptiviApp {
             }
             "h" => self.open_home(),
             "c" => self.cycle_catalog(),
+            "l" => self.locate_selected_channel(),
             "escape" => {
                 if self.active_view == ActiveView::Phone {
                     self.close_phone_setup();
@@ -1492,7 +1536,10 @@ impl Render for IptiviApp {
                     .when(
                         !self.fullscreen
                             && self.sidebar_visible
-                            && !matches!(self.active_view, ActiveView::Home | ActiveView::Phone),
+                            && !matches!(
+                                self.active_view,
+                                ActiveView::Home | ActiveView::Phone | ActiveView::Settings
+                            ),
                         |root| root.child(self.render_sidebar(win_w, cx)),
                     )
                     .child(match self.active_view {
@@ -1505,15 +1552,17 @@ impl Render for IptiviApp {
                             .flex()
                             .flex_col()
                             .overflow_hidden()
-                            .child(
-                                div()
-                                    .h(px(epg_video_h))
-                                    .w_full()
-                                    .flex_shrink_0()
-                                    .border_b_1()
-                                    .border_color(rgb(0x1F2735))
-                                    .child(self.render_video_stage(selected_channel, cx)),
-                            )
+                            .when(!self.epg_expanded, |d| {
+                                d.child(
+                                    div()
+                                        .h(px(epg_video_h))
+                                        .w_full()
+                                        .flex_shrink_0()
+                                        .border_b_1()
+                                        .border_color(rgb(0x1F2735))
+                                        .child(self.render_video_stage(selected_channel, cx)),
+                                )
+                            })
                             .child(
                                 div()
                                     .flex_1()
@@ -1528,7 +1577,7 @@ impl Render for IptiviApp {
                     }),
             )
             .when_some(
-                (!matches!(self.active_view, ActiveView::Home | ActiveView::Phone) && (!self.fullscreen || self.osd_visible)).then(|| {
+                (!matches!(self.active_view, ActiveView::Home | ActiveView::Phone | ActiveView::Settings) && (!self.fullscreen || self.osd_visible)).then(|| {
                     self.render_bottom_bar(selected_channel, now_prog, next_prog, prog_pct, win_w, cx)
                         .into_any_element()
                 }),
@@ -1624,28 +1673,7 @@ impl IptiviApp {
                     .flex_col()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .pb_2()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .w(px(10.0))
-                                    .h(px(10.0))
-                                    .rounded_full()
-                                    .bg(rgb(0x38BDF8)),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(rgb(0xF8FAFC))
-                                    .child("iptivi"),
-                            ),
-                    )
+                    .child(div().pb_2().child(self.brand(false)))
                     .child(self.rail_tab(
                         "Главная",
                         icons::HOME,
@@ -1692,6 +1720,16 @@ impl IptiviApp {
                             this.rebuild_filtered_cache();
                             cx.notify();
                         }),
+                    ))
+                    .child(self.rail_tab(
+                        "Настройки",
+                        icons::SETTINGS,
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.settings_return = ActiveView::Player;
+                            this.active_view = ActiveView::Settings;
+                            cx.notify();
+                        }),
                     )),
             )
             .child(
@@ -1702,6 +1740,7 @@ impl IptiviApp {
                     .h_full()
                     .flex()
                     .flex_col()
+                    .child(div().px_3().pt_3().child(self.catalog_chip(cx)))
                     .child(
                         div()
                             .px_3()
@@ -1727,15 +1766,40 @@ impl IptiviApp {
                             )
                             .child(
                                 div()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_full()
-                                    .bg(rgb(0x1B2332))
-                                    .border_1()
-                                    .border_color(rgb(0x273244))
-                                    .text_xs()
-                                    .text_color(rgb(0x94A3B8))
-                                    .child(format!("{filtered_count}")),
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .px_3()
+                                            .py_1()
+                                            .rounded_full()
+                                            .bg(rgb(0x1B2434))
+                                            .hover(|s| s.bg(rgb(0x273244)))
+                                            .cursor_pointer()
+                                            .text_sm()
+                                            .text_color(rgb(0xE2E8F0))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.locate_selected_channel();
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child("Найти текущий"),
+                                    )
+                                    .child(
+                                        div()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_full()
+                                            .bg(rgb(0x1B2332))
+                                            .border_1()
+                                            .border_color(rgb(0x273244))
+                                            .text_sm()
+                                            .text_color(rgb(0xA8B5C7))
+                                            .child(format!("{filtered_count}")),
+                                    ),
                             ),
                     )
                     .child(
@@ -1835,6 +1899,7 @@ impl IptiviApp {
                                         .min_w_0()
                                         .overflow_hidden()
                                         .whitespace_nowrap()
+                                        .text_ellipsis()
                                         .child(format!("Группа: {gname}")),
                                 )
                                 .child(
@@ -1914,6 +1979,7 @@ impl IptiviApp {
                                             .min_w_0()
                                             .overflow_hidden()
                                             .whitespace_nowrap()
+                                            .text_ellipsis()
                                             .child(gname.clone()),
                                     )
                                     .child(
@@ -2075,6 +2141,7 @@ impl IptiviApp {
                                                                             .flex_1()
                                                                             .min_w_0()
                                                                             .whitespace_nowrap()
+                                                                            .text_ellipsis()
                                                                             .overflow_hidden()
                                                                             .when(compact_list, |d| d.text_base())
                                                                             .when(!compact_list, |d| d.text_lg())
@@ -2102,6 +2169,7 @@ impl IptiviApp {
                                                             .child(
                                                                 div()
                                                                     .whitespace_nowrap()
+                                                                    .text_ellipsis()
                                                                     .overflow_hidden()
                                                                     .text_sm()
                                                                     .text_color(if is_sel {
@@ -2353,6 +2421,7 @@ impl IptiviApp {
                                     .child(
                                         div()
                                             .whitespace_nowrap()
+                                            .text_ellipsis()
                                             .overflow_hidden()
                                             .text_lg()
                                             .font_weight(gpui::FontWeight::BOLD)
@@ -2412,10 +2481,18 @@ impl IptiviApp {
                                 this.refresh_channel_epg();
                                 cx.notify();
                             })))
+                            .child(self.pill_btn(
+                                if self.epg_expanded { "Показать видео" } else { "Развернуть список" },
+                                self.epg_expanded,
+                                cx.listener(|this, _, _, cx| {
+                                    this.epg_expanded = !this.epg_expanded;
+                                    cx.notify();
+                                }),
+                            ))
                             .child(self.svg_circle_btn(
                                 icons::CLOSE,
-                                36.0,
-                                18.0,
+                                44.0,
+                                20.0,
                                 false,
                                 cx.listener(|this, _, _, cx| {
                                     this.epg_offset_hours = 0;
@@ -2516,7 +2593,7 @@ impl IptiviApp {
                                         },
                                     )))
                                 })
-                                .when_some(archive_url_at.clone(), |d, url| {
+                                .when_some(archive_url_at.clone(), |d, _url| {
                                     d.child(
                                         div()
                                             .px_4()
@@ -2531,13 +2608,7 @@ impl IptiviApp {
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(move |this, _, _, cx| {
-                                                    this.selected_channel_id = Some(ch_id);
-                                                    this.paused = false;
-                                                    this.is_playing_archive = true;
-                                                    this.note_archive_by_id(ch_id, &prog_for_click, (clamped_min as i64) * 60);
-                                                    if let Some(mpv) = &this.mpv {
-                                                        mpv.play_archive(&url);
-                                                    }
+                                                    this.start_archive_by_id(ch_id, &prog_for_click, (clamped_min as i64) * 60);
                                                     this.epg_offset_hours = 0;
                                                     this.active_view = ActiveView::Player;
                                                     cx.notify();
@@ -2693,7 +2764,7 @@ impl IptiviApp {
                                         };
 
                                         div()
-                                            .h(px(66.0))
+                                            .h(px(if this.epg_expanded { 104.0 } else { 66.0 }))
                                             .pb_1p5()
                                             .child(
                                                 div()
@@ -2732,14 +2803,8 @@ impl IptiviApp {
                                                             ));
                                                             this.archive_minute_offset = 0;
                                                             if ev.click_count == 2 {
-                                                                if let Some(ref url) = arch_url_0 {
-                                                                    this.selected_channel_id = Some(ch_id);
-                                                                    this.paused = false;
-                                                                    this.is_playing_archive = true;
-                                                                    this.note_archive_by_id(ch_id, &prog_clone, 0);
-                                                                    if let Some(mpv) = &this.mpv {
-                                                                        mpv.play_archive(url);
-                                                                    }
+                                                                if arch_url_0.is_some() {
+                                                                    this.start_archive_by_id(ch_id, &prog_clone, 0);
                                                                     this.epg_offset_hours = 0;
                                                                     this.active_view = ActiveView::Player;
                                                                 } else if is_live {
@@ -2785,8 +2850,9 @@ impl IptiviApp {
                                                             .gap_1()
                                                             .child(
                                                                 div()
-                                                                    .whitespace_nowrap()
                                                                     .overflow_hidden()
+                                                                    .when(this.epg_expanded, |d| d.line_clamp(2))
+                                                                    .when(!this.epg_expanded, |d| d.whitespace_nowrap().text_ellipsis())
                                                                     .text_base()
                                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                     .child(p.title.clone()),
@@ -2866,225 +2932,13 @@ impl IptiviApp {
             .track_scroll(&self.settings_scroll)
             .overflow_y_scroll()
             .bg(rgb(0x0B0E14))
-            .p_6()
+            .px_8()
+            .pb_6()
             .pr(px(84.0))
             .flex()
             .flex_col()
             .gap_5()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2p5()
-                            .child(
-                                svg()
-                                    .data(icons::SETTINGS)
-                                    .size(px(22.0))
-                                    .text_color(rgb(0x38BDF8)),
-                            )
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .child("Настройки"),
-                            ),
-                    )
-                    .child(self.pill_btn("Закрыть", false, cx.listener(|this, _, _, cx| {
-                        this.close_settings();
-                        cx.notify();
-                    }))),
-            )
-            .child(
-                // Rare channel management actions (Favorites edit mode, OSD, Group hiding)
-                div()
-                    .p_5()
-                    .rounded_xl()
-                    .bg(rgb(0x111620))
-                    .border_1()
-                    .border_color(rgb(0x1F2735))
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Каналы и интерфейс"),
-                    )
-                    .child(
-                        self.switch_row(
-                            "Надписи поверх видео",
-                            "Название канала и передачи на картинке",
-                            self.osd_visible,
-                            cx.listener(|this, _, _, cx| {
-                                this.toggle_osd();
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .pt_2()
-                            .text_sm()
-                            .text_color(rgb(0x94A3B8))
-                            .child("Как показывать видео:"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(self.pill_btn(
-                                "Обычный",
-                                self.hwdec_mode != "no",
-                                cx.listener(|t, _, _, cx| {
-                                    t.set_decode_mode("auto-copy");
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(self.pill_btn(
-                                "Для слабого компьютера",
-                                self.hwdec_mode == "no",
-                                cx.listener(|t, _, _, cx| {
-                                    t.set_decode_mode("no");
-                                    cx.notify();
-                                }),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(0x64748B))
-                            .child(if self.hwdec_mode == "no" {
-                                "Включайте, если видео тормозит или компьютер старый. Занимает меньше памяти."
-                            } else {
-                                "Подходит большинству компьютеров: плавная картинка."
-                            }),
-                    )
-                    .child(
-                        div()
-                            .pt_2()
-                            .text_sm()
-                            .text_color(rgb(0x94A3B8))
-                            .child("Обновлять список каналов:"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(self.pill_btn("Только вручную", self.auto_refresh_hours == 0, cx.listener(|t, _, _, cx| {
-                                t.set_auto_refresh_hours(0);
-                                cx.notify();
-                            })))
-                            .child(self.pill_btn("Каждые 6 часов", self.auto_refresh_hours == 6, cx.listener(|t, _, _, cx| {
-                                t.set_auto_refresh_hours(6);
-                                cx.notify();
-                            })))
-                            .child(self.pill_btn("Раз в день", self.auto_refresh_hours == 24, cx.listener(|t, _, _, cx| {
-                                t.set_auto_refresh_hours(24);
-                                cx.notify();
-                            })))
-                            .child(self.pill_btn("Раз в 3 дня", self.auto_refresh_hours == 72, cx.listener(|t, _, _, cx| {
-                                t.set_auto_refresh_hours(72);
-                                cx.notify();
-                            })))
-                            .child(self.pill_btn("Раз в неделю", self.auto_refresh_hours == 168, cx.listener(|t, _, _, cx| {
-                                t.set_auto_refresh_hours(168);
-                                cx.notify();
-                            }))),
-                    )
-                    .when(!self.cached_groups.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .pt_2()
-                                .text_sm()
-                                .text_color(rgb(0x94A3B8))
-                                .child("Какие группы каналов показывать (нажмите на группу, чтобы скрыть или показать):"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .children(self.cached_groups.iter().map(|(gname, count)| {
-                                    let is_hidden = self.hidden_groups.contains(gname);
-                                    let g_toggle = gname.clone();
-                                    div()
-                                        .px_3()
-                                        .py_1p5()
-                                        .rounded_full()
-                                        .cursor_pointer()
-                                        .text_sm()
-                                        .bg(if is_hidden { rgb(0x7F1D1D) } else { rgb(0x065F46) })
-                                        .text_color(if is_hidden { rgb(0xFCA5A5) } else { rgb(0x6EE7B7) })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.toggle_group_hidden(&g_toggle);
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child(format!("{} {gname} ({count})", if is_hidden { "✕" } else { "✓" }))
-                                })),
-                        )
-                    }),
-            )
             .child(self.render_catalogs_settings(cx))
-            .child(self.render_home_settings(cx))
-            .child(
-                // Keyboard help: the keys exist but nothing on screen used to tell about them
-                div()
-                    .p_5()
-                    .rounded_xl()
-                    .bg(rgb(0x111620))
-                    .border_1()
-                    .border_color(rgb(0x1F2735))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Клавиши"),
-                    )
-                    .children(
-                        [
-                            ("↑ ↓", "следующий и предыдущий канал"),
-                            ("0–9", "набрать номер канала"),
-                            ("←", "назад на 15 секунд (в эфире нужен архив у канала)"),
-                            ("→", "вперёд на 15 секунд (только в записи, в будущее нельзя)"),
-                            ("Пробел", "пауза; во время паузы можно перемотать назад"),
-                            ("F", "на весь экран и обратно"),
-                            ("M", "выключить и включить звук"),
-                            ("G", "программа передач"),
-                            ("B", "вернуться на прошлый канал"),
-                            ("/", "поиск канала"),
-                            ("Esc", "закрыть экран или выйти из полного экрана"),
-                        ]
-                        .into_iter()
-                        .map(|(key, what)| {
-                            div()
-                                .flex()
-                                .gap_3()
-                                .text_sm()
-                                .child(
-                                    div()
-                                        .w(px(80.0))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(0xE2E8F0))
-                                        .child(key),
-                                )
-                                .child(div().text_color(rgb(0x94A3B8)).child(what))
-                        }),
-                    ),
-            )
             .child(
                 // Playlist & EPG sources
                 div()
@@ -3100,24 +2954,35 @@ impl IptiviApp {
                         div()
                             .text_base()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Список каналов и телепрограмма"),
+                            .child(if self.editing_catalog.is_some() {
+                                "Изменить список каналов"
+                            } else {
+                                "Добавить список каналов"
+                            }),
                     )
-                    .when(!self.sources.is_empty(), |d| {
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(rgb(0xB6C2D2))
+                            .child("Можно добавить несколько списков: у каждого будет своё название, а на экране всегда виден один. Чтобы поменять ссылку у уже добавленного, нажмите «Изменить» рядом с ним."),
+                    )
+                    .when(self.import_in_progress.load(Ordering::SeqCst) || self.settings_notice.is_some(), |d| {
                         d.child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .children(self.sources.iter().map(|s| {
-                                    div()
-                                        .px_3()
-                                        .py_1p5()
-                                        .rounded_lg()
-                                        .bg(rgb(0x0B0E14))
-                                        .text_sm()
-                                        .text_color(rgb(0x94A3B8))
-                                        .child(format!("✓ {}: {}", s.name, s.m3u_location))
-                                })),
+                                .text_lg()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(if self.import_in_progress.load(Ordering::SeqCst) {
+                                    rgb(0xFBBF24)
+                                } else if self.settings_notice.as_deref().is_some_and(|n| n.starts_with("Готово") || n.starts_with("Импорт") || n.starts_with("Автообновление")) {
+                                    rgb(0x86EFAC)
+                                } else {
+                                    rgb(0xFCA5A5)
+                                })
+                                .child(if self.import_in_progress.load(Ordering::SeqCst) {
+                                    "Загружаем список каналов, это может занять минуту…".to_string()
+                                } else {
+                                    self.settings_notice.clone().unwrap_or_default()
+                                }),
                         )
                     })
                     .child(
@@ -3125,10 +2990,18 @@ impl IptiviApp {
                             .flex()
                             .flex_col()
                             .gap_1p5()
+                            .child(div().text_base().text_color(rgb(0xB6C2D2)).child("Название (как показывать на вкладках):"))
+                            .child(self.input_field(&self.catalog_name_input, "Например: Дом (необязательно)", FocusedInput::CatalogName, cx)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
                             .child(
                                 div()
-                                    .text_sm()
-                                    .text_color(rgb(0x94A3B8))
+                                    .text_base()
+                                    .text_color(rgb(0xB6C2D2))
                                     .child("Вход по логину и паролю (если провайдер дал их вместо ссылки):"),
                             )
                             .child(
@@ -3151,9 +3024,9 @@ impl IptiviApp {
                                             } else {
                                                 rgb(0x232C3B)
                                             })
-                                            .text_sm()
+                                            .text_base()
                                             .text_color(if self.xtream_server.is_empty() {
-                                                rgb(0x64748B)
+                                                rgb(0xA8B5C7)
                                             } else {
                                                 rgb(0xF8FAFC)
                                             })
@@ -3183,9 +3056,9 @@ impl IptiviApp {
                                             } else {
                                                 rgb(0x232C3B)
                                             })
-                                            .text_sm()
+                                            .text_base()
                                             .text_color(if self.xtream_user.is_empty() {
-                                                rgb(0x64748B)
+                                                rgb(0xA8B5C7)
                                             } else {
                                                 rgb(0xF8FAFC)
                                             })
@@ -3215,9 +3088,9 @@ impl IptiviApp {
                                             } else {
                                                 rgb(0x232C3B)
                                             })
-                                            .text_sm()
+                                            .text_base()
                                             .text_color(if self.xtream_pass.is_empty() {
-                                                rgb(0x64748B)
+                                                rgb(0xA8B5C7)
                                             } else {
                                                 rgb(0xF8FAFC)
                                             })
@@ -3235,7 +3108,7 @@ impl IptiviApp {
                                             }),
                                     )
                                     .child(self.pill_btn(
-                                        "Войти Xtream",
+                                        "Войти по логину и паролю",
                                         true,
                                         cx.listener(|this, _, _, cx| {
                                             this.apply_xtream_login();
@@ -3251,8 +3124,8 @@ impl IptiviApp {
                             .gap_1p5()
                             .child(
                                 div()
-                                    .text_sm()
-                                    .text_color(rgb(0x94A3B8))
+                                    .text_base()
+                                    .text_color(rgb(0xB6C2D2))
                                     .child("Адрес списка каналов (ссылка или путь к файлу):"),
                             )
                             .child(
@@ -3264,8 +3137,6 @@ impl IptiviApp {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
                                             .px_3()
                                             .py_2p5()
                                             .rounded_lg()
@@ -3276,9 +3147,9 @@ impl IptiviApp {
                                             } else {
                                                 rgb(0x232C3B)
                                             })
-                                            .text_sm()
+                                            .text_base()
                                             .text_color(if self.m3u_input.is_empty() {
-                                                rgb(0x64748B)
+                                                rgb(0xA8B5C7)
                                             } else {
                                                 rgb(0xF8FAFC)
                                             })
@@ -3341,8 +3212,8 @@ impl IptiviApp {
                             .gap_1p5()
                             .child(
                                 div()
-                                    .text_sm()
-                                    .text_color(rgb(0x94A3B8))
+                                    .text_base()
+                                    .text_color(rgb(0xB6C2D2))
                                     .child("Адрес телепрограммы (необязательно):"),
                             )
                             .child(
@@ -3354,8 +3225,6 @@ impl IptiviApp {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
                                             .px_3()
                                             .py_2p5()
                                             .rounded_lg()
@@ -3366,9 +3235,9 @@ impl IptiviApp {
                                             } else {
                                                 rgb(0x232C3B)
                                             })
-                                            .text_sm()
+                                            .text_base()
                                             .text_color(if self.xmltv_input.is_empty() {
-                                                rgb(0x64748B)
+                                                rgb(0xA8B5C7)
                                             } else {
                                                 rgb(0xF8FAFC)
                                             })
@@ -3436,7 +3305,7 @@ impl IptiviApp {
                                     .rounded_xl()
                                     .bg(rgb(0x2563EB))
                                     .cursor_pointer()
-                                    .text_sm()
+                                    .text_base()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -3446,8 +3315,18 @@ impl IptiviApp {
                                             cx.notify();
                                         }),
                                     )
-                                    .child("Загрузить список каналов"),
-                            ),
+                                    .child(if self.editing_catalog.is_some() { "Сохранить и обновить" } else { "Добавить и загрузить" }),
+                            )
+                            .when(self.editing_catalog.is_some(), |d| {
+                                d.child(self.pill_btn(
+                                    "Отмена",
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.cancel_edit_catalog();
+                                        cx.notify();
+                                    }),
+                                ))
+                            }),
                     )
                     .child(
                         div()
@@ -3457,26 +3336,219 @@ impl IptiviApp {
                             .bg(rgb(0x0B0E14))
                             .border_1()
                             .border_color(rgb(0x1F2735))
-                            .text_sm()
-                            .text_color(rgb(0x94A3B8))
+                            .text_base()
+                            .text_color(rgb(0xB6C2D2))
                             .child(self.status_msg.clone()),
+                    )
+            )
+            .child(
+                // Rare channel management actions (Favorites edit mode, OSD, Group hiding)
+                div()
+                    .p_5()
+                    .rounded_xl()
+                    .bg(rgb(0x111620))
+                    .border_1()
+                    .border_color(rgb(0x1F2735))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Каналы и интерфейс"),
+                    )
+                    .child(
+                        self.switch_row(
+                            "Надписи поверх видео",
+                            "Название канала и передачи на картинке",
+                            self.osd_visible,
+                            cx.listener(|this, _, _, cx| {
+                                this.toggle_osd();
+                                cx.notify();
+                            }),
+                        ),
                     )
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(rgb(0x64748B))
-                            .child(format!("Логи: {}", logger::log_file_path().display())),
+                            .pt_2()
+                            .text_base()
+                            .text_color(rgb(0xB6C2D2))
+                            .child("Как показывать видео:"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(self.pill_btn(
+                                "Обычный",
+                                self.hwdec_mode != "no",
+                                cx.listener(|t, _, _, cx| {
+                                    t.set_decode_mode("auto-copy");
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(self.pill_btn(
+                                "Для слабого компьютера",
+                                self.hwdec_mode == "no",
+                                cx.listener(|t, _, _, cx| {
+                                    t.set_decode_mode("no");
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(rgb(0xA8B5C7))
+                            .child(if self.hwdec_mode == "no" {
+                                "Включайте, если видео тормозит или компьютер старый. Занимает меньше памяти."
+                            } else {
+                                "Подходит большинству компьютеров: плавная картинка."
+                            }),
+                    )
+                    .child(
+                        div()
+                            .pt_2()
+                            .text_base()
+                            .text_color(rgb(0xB6C2D2))
+                            .child("Обновлять список каналов:"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(self.pill_btn("Только вручную", self.auto_refresh_hours == 0, cx.listener(|t, _, _, cx| {
+                                t.set_auto_refresh_hours(0);
+                                cx.notify();
+                            })))
+                            .child(self.pill_btn("Каждые 6 часов", self.auto_refresh_hours == 6, cx.listener(|t, _, _, cx| {
+                                t.set_auto_refresh_hours(6);
+                                cx.notify();
+                            })))
+                            .child(self.pill_btn("Раз в день", self.auto_refresh_hours == 24, cx.listener(|t, _, _, cx| {
+                                t.set_auto_refresh_hours(24);
+                                cx.notify();
+                            })))
+                            .child(self.pill_btn("Раз в 3 дня", self.auto_refresh_hours == 72, cx.listener(|t, _, _, cx| {
+                                t.set_auto_refresh_hours(72);
+                                cx.notify();
+                            })))
+                            .child(self.pill_btn("Раз в неделю", self.auto_refresh_hours == 168, cx.listener(|t, _, _, cx| {
+                                t.set_auto_refresh_hours(168);
+                                cx.notify();
+                            }))),
+                    )
+                    .when(!self.cached_groups.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .pt_2()
+                                .text_base()
+                                .text_color(rgb(0xB6C2D2))
+                                .child("Какие группы каналов показывать (нажмите на группу, чтобы скрыть или показать):"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .children(self.cached_groups.iter().map(|(gname, count)| {
+                                    let is_hidden = self.hidden_groups.contains(gname);
+                                    let g_toggle = gname.clone();
+                                    div()
+                                        .px_3()
+                                        .py_1p5()
+                                        .rounded_full()
+                                        .cursor_pointer()
+                                        .text_base()
+                                        .bg(if is_hidden { rgb(0x7F1D1D) } else { rgb(0x065F46) })
+                                        .text_color(if is_hidden { rgb(0xFCA5A5) } else { rgb(0x6EE7B7) })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.toggle_group_hidden(&g_toggle);
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(format!("{} {gname} ({count})", if is_hidden { "✕" } else { "✓" }))
+                                })),
+                        )
+                    }),
+            )
+            .child(self.render_home_settings(cx))
+            .child(
+                // Keyboard help: the keys exist but nothing on screen used to tell about them
+                div()
+                    .p_5()
+                    .rounded_xl()
+                    .bg(rgb(0x111620))
+                    .border_1()
+                    .border_color(rgb(0x1F2735))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Клавиши"),
+                    )
+                    .children(
+                        [
+                            ("↑ ↓", "следующий и предыдущий канал"),
+                            ("0–9", "набрать номер канала"),
+                            ("←", "назад на 15 секунд (в эфире нужен архив у канала)"),
+                            ("→", "вперёд на 15 секунд (только в записи, в будущее нельзя)"),
+                            ("Пробел", "пауза; во время паузы можно перемотать назад"),
+                            ("F", "на весь экран и обратно"),
+                            ("M", "выключить и включить звук"),
+                            ("G", "программа передач"),
+                            ("L", "найти текущий канал в списке"),
+                            ("C", "следующий каталог"),
+                            ("B", "вернуться на прошлый канал"),
+                            ("/", "поиск канала"),
+                            ("Esc", "закрыть экран или выйти из полного экрана"),
+                        ]
+                        .into_iter()
+                        .map(|(key, what)| {
+                            div()
+                                .flex()
+                                .gap_3()
+                                .text_base()
+                                .child(
+                                    div()
+                                        .w(px(80.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(0xE2E8F0))
+                                        .child(key),
+                                )
+                                .child(div().text_color(rgb(0xB6C2D2)).child(what))
+                        }),
                     ),
             )
             ;
+        let close = self.bar_button("Закрыть", Box::new(|t| t.close_settings()), cx);
+        let bar = self.top_bar("Настройки", vec![close], cx);
+        let controls = self.scroll_controls(&self.settings_scroll, cx);
         div()
-            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
-            .child(scroller)
-            .child(self.scroll_controls(&self.settings_scroll, cx))
+            .flex_col()
+            .bg(rgb(0x0B0E14))
+            .child(bar)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(scroller)
+                    .child(controls),
+            )
             .into_any_element()
     }
 
@@ -3514,15 +3586,28 @@ impl IptiviApp {
 
         // Unified timeline: shows playback/seek position, buffered region, and hover preview on one bar.
         let now_wall_ts = Self::now_ts();
-        let (pos_s, dur_s, cache_dur) = self
+        let (mut pos_s, mut dur_s, cache_dur) = self
             .mpv
             .as_ref()
             .map(|m| m.playback_progress())
             .unwrap_or((0.0, 0.0, 0.0));
-        let is_seekable = self.is_playing_archive && dur_s > 1.0;
-        let has_arch = selected
-            .map(|c| c.catchup != CatchupType::None || c.catchup_days > 0)
-            .unwrap_or(false);
+        // Archive: show the position inside the PROGRAMME (not inside the short stream window).
+        let archive_shift = selected.map(|c| (c.tvg_shift_hours as i64) * 3600).unwrap_or(0);
+        let archive_view = match (&self.archive_ctx, self.archive_start_ts) {
+            (Some((_, p)), Some(st)) if self.is_playing_archive => {
+                let (ps, pe) = (p.start_ts + archive_shift, p.end_ts + archive_shift);
+                Some((ps, pe, st + pos_s as i64))
+            }
+            _ => None,
+        };
+        if let Some((ps, pe, wall)) = archive_view {
+            dur_s = (pe - ps).max(1) as f64;
+            pos_s = ((wall - ps) as f64).clamp(0.0, dur_s);
+        }
+        let archive_ps = archive_view.map(|v| v.0).unwrap_or(0);
+        let archive_wall = archive_view.map(|v| v.2);
+        let is_seekable = archive_view.is_some() && dur_s > 1.0;
+        let has_arch = selected.map(|c| c.has_archive()).unwrap_or(false);
         let live_seek_prog = if !is_seekable {
             now_p.cloned().zip(selected.cloned())
         } else {
@@ -3530,17 +3615,15 @@ impl IptiviApp {
         };
         let can_seek_timeline = is_seekable || (has_arch && live_seek_prog.is_some());
         // Right edge of what may be selected: archive of a programme still on air stops at "now".
-        let seek_limit_frac = match (is_seekable, self.archive_start_ts) {
-            (true, Some(origin)) if self.archive_end_ts > now_wall_ts => {
-                ((now_wall_ts - origin - 3) as f64 / dur_s).clamp(0.0, 1.0) as f32
-            }
-            _ => 1.0,
+        let seek_limit_frac = if is_seekable && self.archive_end_ts > now_wall_ts {
+            ((now_wall_ts - archive_ps - 3) as f64 / dur_s).clamp(0.0, 1.0) as f32
+        } else {
+            1.0
         };
 
         let (scrubber_frac, buf_frac) = if is_seekable {
             let s = (pos_s / dur_s).clamp(0.0, 1.0) as f32;
-            let b = ((pos_s + cache_dur) / dur_s).clamp(s as f64, 1.0) as f32;
-            (s, b)
+            (s, s)
         } else if let Some(p) = now_p {
             let shift = selected.map(|c| (c.tvg_shift_hours as i64) * 3600).unwrap_or(0);
             let p_start = p.start_ts + shift;
@@ -3571,15 +3654,17 @@ impl IptiviApp {
             ("ЭФИР", rgb(0x0284C7))
         };
         let shift = selected.map(|c| (c.tvg_shift_hours as i64) * 3600).unwrap_or(0);
-        let left_time_label = if is_seekable {
-            format_hms(pos_s as i64)
+        let left_time_label = if let Some(w) = archive_wall {
+            DateTime::from_timestamp(w, 0)
+                .map(|d| d.with_timezone(&Local).format("%H:%M:%S").to_string())
+                .unwrap_or_default()
         } else if let Some(p) = now_p {
             Self::format_hhmm(p.start_ts + shift)
         } else {
             wall_clock.clone()
         };
         let right_time_label = if is_seekable {
-            format_hms(dur_s as i64)
+            Self::format_hhmm(archive_ps + dur_s as i64)
         } else if let Some(p) = now_p {
             Self::format_hhmm(p.end_ts + shift)
         } else {
@@ -3589,11 +3674,11 @@ impl IptiviApp {
             if is_seekable && hf > seek_limit_frac {
                 Some("Ещё не показали".to_string())
             } else if is_seekable {
-                let target_s = (hf as f64 * dur_s) as i64;
-                let delta_s = target_s - (pos_s as i64);
+                let target = archive_ps + (hf as f64 * dur_s) as i64;
+                let delta_s = target - archive_wall.unwrap_or(target);
                 Some(format!(
                     "{} ({})",
-                    format_hms(target_s),
+                    Self::format_hhmm(target),
                     format_signed_delta(delta_s)
                 ))
             } else if let Some(p) = now_p {
@@ -3629,10 +3714,9 @@ impl IptiviApp {
         // How far behind the live broadcast the picture is: for an archive it is the wall clock
         // minus the moment being shown; while paused it is the amount already buffered.
         let lag_secs: Option<i64> = if self.is_playing_archive {
-            self.archive_start_ts
-                .map(|st| (now_wall_ts - (st + pos_s as i64)).max(0))
-        } else if self.paused && cache_dur > 2.0 {
-            Some(cache_dur as i64)
+            archive_wall.map(|w| (now_wall_ts - w).max(0))
+        } else if self.paused {
+            self.paused_at_wall.map(|w| (now_wall_ts - w).max(0))
         } else {
             None
         };
@@ -3733,8 +3817,9 @@ impl IptiviApp {
                                     if is_seekable {
                                         if frac as f32 > seek_limit_frac {
                                             this.show_hint("Эта часть ещё не показана: вперёд перематывать нельзя");
-                                        } else if let Some(m) = &this.mpv {
-                                            m.seek_percent(frac * 100.0);
+                                        } else if let Some(ch) = this.selected_channel() {
+                                            let target = archive_ps + (frac * dur_s) as i64;
+                                            this.seek_to_wall(&ch, target);
                                         }
                                     } else if let Some((ref prog, ref ch)) = live_seek_prog {
                                         let shift = (ch.tvg_shift_hours as i64) * 3600;
@@ -3852,6 +3937,7 @@ impl IptiviApp {
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_base()
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(if lag_secs.is_some() {
@@ -3859,11 +3945,7 @@ impl IptiviApp {
                             } else {
                                 rgb(0x38BDF8)
                             })
-                            .child(match (lag_secs, now_p) {
-                                (Some(l), _) => crate::home::lag_sentence(l),
-                                (None, Some(p)) => format!("Идёт: {}", p.title),
-                                (None, None) => "Прямой эфир".to_string(),
-                            }),
+                            .child(lag_secs.map(crate::home::lag_sentence).unwrap_or_default()),
                     )
                     .child(
                         div()
@@ -3884,26 +3966,10 @@ impl IptiviApp {
                                 ))
                             })
                             .child(self.chip_btn(
-                                "Главная",
-                                false,
-                                cx.listener(|t, _, _, cx| {
-                                    t.open_home();
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(self.chip_btn(
                                 if compact { "С начала" } else { "С начала передачи" },
                                 false,
                                 cx.listener(|t, _, _, cx| {
                                     t.restart_programme();
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(self.chip_btn(
-                                if compact { "Назад 10 мин" } else { "Назад на 10 минут" },
-                                false,
-                                cx.listener(|t, _, _, cx| {
-                                    t.seek_back(600);
                                     cx.notify();
                                 }),
                             ))
@@ -3941,17 +4007,17 @@ impl IptiviApp {
                                 .gap_0p5()
                                 .child(
                                     div()
-                                        .whitespace_nowrap()
                                         .overflow_hidden()
+                                        .line_clamp(2)
                                         .text_base()
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .child(ch_name),
                                 )
                                 .child(
                                     div()
-                                        .whitespace_nowrap()
                                         .overflow_hidden()
-                                        .text_sm()
+                                        .line_clamp(2)
+                                        .text_base()
                                         .text_color(if hint_now.is_some() {
                                             rgb(0xFBBF24)
                                         } else if self.paused {
@@ -4245,20 +4311,6 @@ impl IptiviApp {
                                     }),
                             )
                             .child(self.svg_circle_btn(
-                                icons::SETTINGS,
-                                44.0,
-                                20.0,
-                                self.active_view == ActiveView::Settings,
-                                cx.listener(|t, _, _, cx| {
-                                    if t.active_view == ActiveView::Settings {
-                                        t.close_settings();
-                                    } else {
-                                        t.active_view = ActiveView::Settings;
-                                    }
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(self.svg_circle_btn(
                                 icons::FULLSCREEN,
                                 44.0,
                                 20.0,
@@ -4439,18 +4491,6 @@ impl IptiviApp {
     }
 }
 
-fn format_hms(total_secs: i64) -> String {
-    let s = total_secs.max(0);
-    let h = s / 3600;
-    let m = (s % 3600) / 60;
-    let sec = s % 60;
-    if h > 0 {
-        format!("{h}:{m:02}:{sec:02}")
-    } else {
-        format!("{m:02}:{sec:02}")
-    }
-}
-
 fn format_signed_delta(delta_secs: i64) -> String {
     let sign = if delta_secs < 0 { "−" } else { "+" };
     let abs = delta_secs.abs();
@@ -4463,5 +4503,27 @@ fn format_signed_delta(delta_secs: i64) -> String {
         format!("{sign}{m}м {s:02}с")
     } else {
         format!("{sign}{s}с")
+    }
+}
+
+/// Percent-encodes a value for a web address (a password with `&`, `#` or `%` must not break the link).
+fn pct_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod app_tests {
+    use super::pct_encode;
+
+    #[test]
+    fn passwords_with_special_characters_are_encoded() {
+        assert_eq!(pct_encode("a&b#c%d e"), "a%26b%23c%25d%20e");
+        assert_eq!(pct_encode("Ab-1_.~"), "Ab-1_.~");
+        assert_eq!(pct_encode("пароль"), "%D0%BF%D0%B0%D1%80%D0%BE%D0%BB%D1%8C");
     }
 }

@@ -1,0 +1,350 @@
+//! Playing recordings ("archive") and every kind of rewind.
+//!
+//! What was measured on a real provider, and why the code looks like this:
+//! - the same archive may work through only one of several address forms; a wrong form silently
+//!   returns the LIVE stream, so addresses are probed and the one that really starts at the wanted
+//!   moment is used (`catchup::choose_candidate`);
+//! - an archive stream is a sliding window of a few segments: the player can only seek inside that
+//!   window and clamps to its edge ("jumps to the beginning of the last loaded block"). Therefore
+//!   every rewind and every click on the bar is "open the stream at wall-clock time T".
+
+use super::*;
+use crate::catchup::{candidate_urls, choose_candidate, playlist_start_ts};
+use std::io::Read;
+use std::sync::atomic::Ordering as AtomicOrdering;
+
+/// A background search for a working archive address finished.
+pub(super) struct ArchiveReady {
+    ch_url: String,
+    prog: EpgProgram,
+    start_ts: i64,
+    result: Result<String, String>,
+}
+
+/// When there is no guide the archive still works: time is cut into 30-minute slots.
+pub(super) fn synthetic_programme(raw_ts: i64, tvg_id: &str) -> EpgProgram {
+    let start = raw_ts.div_euclid(1800) * 1800;
+    EpgProgram {
+        id: 0,
+        channel_tvg_id: tvg_id.to_string(),
+        title: "Эфир".to_string(),
+        description: String::new(),
+        category: String::new(),
+        start_ts: start,
+        end_ts: start + 1800,
+    }
+}
+
+/// Fetches a playlist (following one level of variants) and returns the time of its first segment.
+fn probe_start(agent: &ureq::Agent, url: &str) -> Option<i64> {
+    let fetch = |u: &str| -> Option<String> {
+        let resp = agent.get(u).call().ok()?;
+        let mut text = String::new();
+        resp.into_body().into_reader().take(256 * 1024).read_to_string(&mut text).ok()?;
+        Some(text)
+    };
+    let mut text = fetch(url)?;
+    if text.contains("#EXT-X-STREAM-INF") {
+        let variant = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#'))?.to_string();
+        let full = if variant.starts_with("http") {
+            variant
+        } else {
+            format!("{}/{}", url.split('?').next()?.rsplit_once('/')?.0, variant)
+        };
+        text = fetch(&full)?;
+    }
+    playlist_start_ts(&text)
+}
+
+impl IptiviApp {
+    /// Wall-clock moment on screen while a recording plays.
+    pub(super) fn archive_wall_pos(&self) -> Option<i64> {
+        let pos = self.mpv.as_ref().map(|m| m.playback_progress().0)?;
+        self.archive_start_ts.map(|st| st + pos as i64)
+    }
+
+    pub(super) fn note_archive(&mut self, ch: &Channel, prog: &EpgProgram, start_ts: i64) {
+        let shift = (ch.tvg_shift_hours as i64) * 3600;
+        self.archive_start_ts = Some(start_ts);
+        self.archive_end_ts = prog.end_ts + shift;
+        self.archive_ctx = Some((ch.url.clone(), prog.clone()));
+    }
+
+    /// The programme on air at `wall` (from the guide, or a 30-minute slot when there is none).
+    pub(super) fn programme_at(&self, ch: &Channel, wall: i64) -> EpgProgram {
+        let shift = (ch.tvg_shift_hours as i64) * 3600;
+        let raw = wall - shift;
+        self.db
+            .lock()
+            .ok()
+            .and_then(|g| g.get_epg_for_channel(&ch.tvg_id, raw - 1, raw + 1).ok())
+            .and_then(|v| v.into_iter().find(|p| p.start_ts <= raw && p.end_ts > raw))
+            .unwrap_or_else(|| synthetic_programme(raw, &ch.tvg_id))
+    }
+
+    /// Opens the recording of `prog` starting `offset_s` into it. Returns false when the channel has no archive.
+    pub(super) fn start_archive_at(&mut self, ch: &Channel, prog: &EpgProgram, offset_s: i64) -> bool {
+        let shift = (ch.tvg_shift_hours as i64) * 3600;
+        let want = prog.start_ts + shift + offset_s.max(0);
+        self.open_archive(ch, prog, want)
+    }
+
+    /// Same, for places that only know the channel id.
+    pub(super) fn start_archive_by_id(&mut self, ch_id: i64, prog: &EpgProgram, offset_s: i64) {
+        let Some(ch) = self.channels.iter().find(|c| c.id == ch_id).cloned() else {
+            return;
+        };
+        self.selected_channel_id = Some(ch_id);
+        self.start_archive_at(&ch, prog, offset_s);
+    }
+
+    /// Go to wall-clock time `wall` on this channel: the live stream when it is "now", else the archive.
+    pub(super) fn seek_to_wall(&mut self, ch: &Channel, wall: i64) {
+        let now = Self::now_ts();
+        if wall >= now - 8 {
+            self.tune_channel_by_id(ch.id);
+            self.show_hint("Вы в прямом эфире");
+            return;
+        }
+        if ch.catchup_days > 0 && wall < now - (ch.catchup_days as i64) * 86_400 {
+            self.show_hint(&format!("Запись хранится {} дн.: дальше назад нельзя", ch.catchup_days));
+            return;
+        }
+        let prog = self.programme_at(ch, wall);
+        self.open_archive(ch, &prog, wall);
+    }
+
+    /// Forget a running search for an archive address (channel or catalog changed): its answer must not start.
+    pub(super) fn cancel_archive_search(&mut self) {
+        self.archive_gen.fetch_add(1, AtomicOrdering::SeqCst);
+        self.archive_pending = false;
+        if let Ok(mut g) = self.archive_ready.lock() {
+            *g = None;
+        }
+    }
+
+    /// Starts the background search for a working address and, when found, playback (see `poll_archive_ready`).
+    fn open_archive(&mut self, ch: &Channel, prog: &EpgProgram, want: i64) -> bool {
+        let shift = (ch.tvg_shift_hours as i64) * 3600;
+        let now = Self::now_ts();
+        // A window that starts exactly at the wanted moment and lasts until the end of the
+        // programme (at least half an hour): no clamping, even in the last seconds of a programme.
+        let left = (prog.end_ts + shift - want).max(1800);
+        let window = EpgProgram {
+            start_ts: want - shift,
+            end_ts: want - shift + left,
+            ..prog.clone()
+        };
+        let candidates = candidate_urls(ch, &window, 0, now);
+        if candidates.is_empty() {
+            self.show_hint("У этого канала нет архива: назад перемотать нельзя");
+            return false;
+        }
+        let start_ts = want;
+        self.selected_channel_id = Some(ch.id);
+        self.archive_pending = true;
+        self.show_hint("Открываем запись…");
+        let generation = self.archive_gen.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+        let (gen_now, slot) = (Arc::clone(&self.archive_gen), Arc::clone(&self.archive_ready));
+        let (ch_url, prog) = (ch.url.clone(), prog.clone());
+        std::thread::spawn(move || {
+            let agent: ureq::Agent = ureq::Agent::config_builder()
+                .timeout_connect(Some(Duration::from_secs(6)))
+                .timeout_recv_response(Some(Duration::from_secs(8)))
+                .timeout_per_read(Some(Duration::from_secs(8)))
+                .build()
+                .into();
+            let probed: Vec<(String, Option<i64>)> = candidates
+                .into_iter()
+                .map(|u| {
+                    let ts = probe_start(&agent, &u);
+                    (u, ts)
+                })
+                .collect();
+            let result = match choose_candidate(&probed, start_ts) {
+                Some(i) => Ok(probed[i].0.clone()),
+                None => Err("Провайдер не отдаёт запись на это время".to_string()),
+            };
+            // A newer request replaces this one.
+            if gen_now.load(AtomicOrdering::SeqCst) == generation {
+                if let Ok(mut g) = slot.lock() {
+                    *g = Some(ArchiveReady { ch_url, prog, start_ts, result });
+                }
+            }
+        });
+        true
+    }
+
+    /// Called from the tick: starts playback when the search found an address.
+    pub(super) fn poll_archive_ready(&mut self) -> bool {
+        let Some(ready) = self.archive_ready.lock().ok().and_then(|mut g| g.take()) else {
+            return false;
+        };
+        self.archive_pending = false;
+        match ready.result {
+            Ok(url) => {
+                // The answer of a search for a channel that is no longer open must not start.
+                let Some(ch) = self
+                    .channels
+                    .iter()
+                    .find(|c| c.url == ready.ch_url && Some(c.id) == self.selected_channel_id)
+                    .cloned()
+                else {
+                    return true;
+                };
+                self.save_resume_now();
+                if let Some(m) = &self.mpv {
+                    m.play_archive(&url);
+                }
+                self.is_playing_archive = true;
+                self.paused = false;
+                self.pause_started_ts = None;
+                self.paused_at_wall = None;
+                self.hint = None;
+                self.seek_check = None;
+                self.last_buffering = false;
+                self.note_archive(&ch, &ready.prog, ready.start_ts);
+                self.last_archive_wall = ready.start_ts;
+                if self.watch_started.is_none() {
+                    self.watch_started = Some(home_view::WatchSession::new(&ch.url, Self::now_ts()));
+                }
+                self.status_msg = format!("Архив: {} ({})", ready.prog.title, Self::format_hhmm(ready.start_ts));
+                self.trigger_auto_osd(4);
+            }
+            Err(msg) => self.show_hint(&msg),
+        }
+        true
+    }
+
+    /// Rewind by `secs`. Recording or live with an archive: open the stream at that moment.
+    /// Live without an archive: only what is still in the player's buffer can be reached.
+    pub(super) fn seek_back(&mut self, secs: i64) {
+        let Some(ch) = self.selected_channel() else {
+            return;
+        };
+        if self.is_playing_archive {
+            let base = self.archive_wall_pos().unwrap_or(self.last_archive_wall);
+            self.seek_to_wall(&ch, base - secs);
+        } else if ch.has_archive() {
+            // Paused live TV: rewind from the moment of the pause, not from "now".
+            let base = if self.paused {
+                self.paused_at_wall.unwrap_or_else(Self::now_ts)
+            } else {
+                Self::now_ts()
+            };
+            self.seek_to_wall(&ch, base - secs);
+        } else {
+            self.seek_in_buffer(-(secs as f64), true);
+        }
+    }
+
+    /// Forward by `secs`: only inside a recording (up to "now") or the pause buffer.
+    pub(super) fn seek_forward(&mut self, secs: i64) {
+        let Some(ch) = self.selected_channel() else {
+            return;
+        };
+        if self.is_playing_archive {
+            let base = self.archive_wall_pos().unwrap_or(self.last_archive_wall);
+            self.seek_to_wall(&ch, base + secs);
+        } else if self.paused {
+            self.seek_in_buffer(secs as f64, false);
+        } else {
+            self.show_hint("Это прямой эфир: вперёд перематывать нельзя");
+        }
+    }
+
+    /// Plain seek inside the player's own buffer. When it lands short of the target the viewer is told why.
+    fn seek_in_buffer(&mut self, delta: f64, check_landing: bool) {
+        let Some(m) = &self.mpv else {
+            return;
+        };
+        let before = m.playback_progress().0;
+        m.seek_relative(delta as i64);
+        if check_landing {
+            self.seek_check = Some((before, -delta, std::time::Instant::now()));
+        }
+        self.trigger_auto_osd(4);
+    }
+
+    /// "From the beginning of this programme": the one rewind almost everybody wants.
+    pub(super) fn restart_programme(&mut self) {
+        let Some(ch) = self.selected_channel() else {
+            return;
+        };
+        let shift = (ch.tvg_shift_hours as i64) * 3600;
+        let prog = if self.is_playing_archive {
+            self.archive_ctx.as_ref().map(|(_, p)| p.clone())
+        } else {
+            self.current_and_next(&ch).0.cloned()
+        };
+        match prog {
+            Some(p) => self.seek_to_wall(&ch, p.start_ts + shift),
+            None => {
+                // No guide: go back to the start of the current half hour.
+                let now = Self::now_ts();
+                let slot = synthetic_programme(now - shift, &ch.tvg_id);
+                self.seek_to_wall(&ch, slot.start_ts + shift);
+            }
+        }
+    }
+
+    /// Called from the 0.5 s tick: follows the recording across programmes, checks short rewinds, reconnects.
+    pub(super) fn track_archive(&mut self) {
+        // A rewind in the buffer that stopped short.
+        if let Some((before, asked, at)) = self.seek_check {
+            if at.elapsed() >= Duration::from_millis(900) {
+                self.seek_check = None;
+                let after = self.mpv.as_ref().map(|m| m.playback_progress().0).unwrap_or(before);
+                let moved = before + at.elapsed().as_secs_f64() - after;
+                if moved < asked - 3.0 {
+                    self.show_hint(&format!(
+                        "Назад получилось только на {} с: у этого канала нет архива, он хранит лишь последние секунды",
+                        moved.max(0.0) as i64
+                    ));
+                }
+            }
+        }
+        if !self.is_playing_archive || self.archive_pending {
+            return;
+        }
+        let now = Self::now_ts();
+        let Some(ch) = self.selected_channel() else {
+            return;
+        };
+        if let Some(w) = self.archive_wall_pos() {
+            self.last_archive_wall = w;
+            // The stream just keeps going past the end of a programme: show the next programme's data.
+            if w >= self.archive_end_ts && w < now - 8 {
+                let next = self.programme_at(&ch, w);
+                if let Some(st) = self.archive_start_ts {
+                    self.note_archive(&ch, &next, st);
+                }
+            }
+        }
+        // Lost stream: open it again at the last known moment.
+        let idle = self.mpv.as_ref().map(|m| m.is_idle()).unwrap_or(false);
+        if idle && !self.paused && now - self.archive_retry_ts >= 6 {
+            self.archive_retry_ts = now;
+            let at = self.last_archive_wall;
+            self.show_hint("Нет связи, пробуем снова…");
+            self.seek_to_wall(&ch, at);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::synthetic_programme;
+
+    #[test]
+    fn slots_are_half_hours_and_contain_the_moment() {
+        let t = 1_796_649_647;
+        let p = synthetic_programme(t, "x");
+        assert_eq!(p.end_ts - p.start_ts, 1800);
+        assert!(p.start_ts <= t && t < p.end_ts);
+        assert_eq!(p.start_ts % 1800, 0);
+        // a moment before the epoch still lands in a valid slot
+        let q = synthetic_programme(-5, "x");
+        assert!(q.start_ts <= -5 && -5 < q.end_ts);
+    }
+}

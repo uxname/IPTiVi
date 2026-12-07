@@ -159,6 +159,7 @@ impl Database {
         // Catalogs: every source is a catalog with a kind; programme rows belong to a catalog.
         self.add_column("sources", "kind", "TEXT NOT NULL DEFAULT 'iptv'")?;
         self.add_column("epg_programs", "source_id", "INTEGER NOT NULL DEFAULT 0")?;
+        self.add_column("watch_log", "secs", "INTEGER NOT NULL DEFAULT 0")?;
         Ok(())
     }
 
@@ -196,6 +197,29 @@ impl Database {
                 .map_err(|e| format!("Insert source failed: {e}"))?;
             Ok(self.conn.last_insert_rowid())
         }
+    }
+
+    /// Changes the name and the addresses of a catalog (its channels stay until the next load).
+    pub fn update_source(&self, id: i64, name: &str, m3u: &str, xmltv: &str) -> Result<(), String> {
+        let clash: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM sources WHERE m3u_location = ?1 AND id <> ?2 LIMIT 1",
+                params![m3u, id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Query source failed: {e}"))?;
+        if clash.is_some() {
+            return Err("Каталог с таким адресом уже есть".to_string());
+        }
+        self.conn
+            .execute(
+                "UPDATE sources SET name = ?1, m3u_location = ?2, xmltv_location = ?3 WHERE id = ?4",
+                params![name, m3u, xmltv, id],
+            )
+            .map_err(|e| format!("Update source failed: {e}"))?;
+        Ok(())
     }
 
     pub fn rename_catalog(&self, id: i64, name: &str) {
@@ -747,24 +771,31 @@ impl Database {
         s
     }
 
-    pub fn log_watch(&self, url: &str, ts: i64, hour: i64) -> Result<(), String> {
+    /// Adds one counted viewing; returns its row so the watched seconds can be updated later.
+    pub fn log_watch(&self, url: &str, ts: i64, hour: i64, secs: i64) -> Result<i64, String> {
         self.conn
             .execute(
-                "INSERT INTO watch_log (channel_url, ts, hour) VALUES (?1, ?2, ?3)",
-                params![url, ts, hour],
+                "INSERT INTO watch_log (channel_url, ts, hour, secs) VALUES (?1, ?2, ?3, ?4)",
+                params![url, ts, hour, secs],
             )
             .map_err(|e| format!("Log watch failed: {e}"))?;
-        Ok(())
+        Ok(self.conn.last_insert_rowid())
     }
 
-    pub fn load_watch_log(&self, since_ts: i64) -> Vec<(String, i64, i64)> {
+    pub fn update_watch_secs(&self, row: i64, secs: i64) {
+        let _ = self
+            .conn
+            .execute("UPDATE watch_log SET secs = ?1 WHERE rowid = ?2", params![secs, row]);
+    }
+
+    pub fn load_watch_log(&self, since_ts: i64) -> Vec<(String, i64, i64, i64)> {
         let Ok(mut stmt) = self
             .conn
-            .prepare("SELECT channel_url, ts, hour FROM watch_log WHERE ts >= ?1")
+            .prepare("SELECT channel_url, ts, hour, secs FROM watch_log WHERE ts >= ?1")
         else {
             return Vec::new();
         };
-        stmt.query_map(params![since_ts], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        stmt.query_map(params![since_ts], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .map(|rows| rows.flatten().collect())
             .unwrap_or_default()
     }
@@ -883,8 +914,10 @@ mod tests {
     #[test]
     fn test_watch_log_and_resume_roundtrip() {
         let db = Database::open_in_memory().unwrap();
-        db.log_watch("u1", 1000, 20).unwrap();
-        db.log_watch("u1", 50, 8).unwrap();
+        let row = db.log_watch("u1", 1000, 20, 120).unwrap();
+        db.log_watch("u1", 50, 8, 120).unwrap();
+        db.update_watch_secs(row, 777);
+        assert_eq!(db.load_watch_log(500)[0].3, 777);
         assert_eq!(db.load_watch_log(500).len(), 1);
         db.prune_watch_log(2000);
         assert!(db.load_watch_log(0).is_empty());
@@ -904,7 +937,7 @@ mod tests {
         assert_eq!(got[0].pos_secs, 700);
         db.delete_resume("u1", 10);
         assert!(db.load_resume(5).is_empty());
-        db.log_watch("u2", 1, 1).unwrap();
+        db.log_watch("u2", 1, 1, 120).unwrap();
         db.clear_watch_log().unwrap();
         assert!(db.load_watch_log(0).is_empty());
         assert!(db.flag("never_saved", true));
@@ -952,6 +985,22 @@ mod tests {
         assert!(db.get_epg_for_channel("b1", 0, i64::MAX).unwrap().is_empty());
         assert_eq!(db.get_epg_for_channel("a1", 0, i64::MAX).unwrap().len(), 1);
         assert_eq!(db.list_sources().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_catalog_can_be_edited_and_clash_is_refused() {
+        let db = Database::open_in_memory().unwrap();
+        let mut db = db;
+        let a = db.upsert_source("A", "http://a/p.m3u", "", 1).unwrap();
+        let b = db.upsert_source("B", "http://b/p.m3u", "", 2).unwrap();
+        db.update_source(a, "Home", "http://new/p.m3u", "http://new/g.xml").unwrap();
+        let src = db.list_sources().unwrap();
+        let got = src.iter().find(|s| s.id == a).unwrap();
+        assert_eq!((got.name.as_str(), got.m3u_location.as_str(), got.xmltv_location.as_str()), ("Home", "http://new/p.m3u", "http://new/g.xml"));
+        // the same address as another catalog would silently merge two lists: refused
+        assert!(db.update_source(b, "B", "http://new/p.m3u", "").is_err());
+        // the old address is free again
+        db.update_source(b, "B", "http://a/p.m3u", "").unwrap();
     }
 
     #[test]

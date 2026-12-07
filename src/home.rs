@@ -12,8 +12,8 @@ pub const KEEP_DAYS: i64 = 90;
 /// A channel needs at least this score to appear in "often watched" rows.
 const MIN_SCORE: f64 = 0.8;
 
-/// One counted viewing: channel url, start time, local hour of the day (0..23).
-pub type Watch = (String, i64, i64);
+/// One counted viewing: channel url, start time, local hour of the day (0..23), seconds watched.
+pub type Watch = (String, i64, i64, i64);
 
 fn weight(now: i64, ts: i64) -> f64 {
     let days = (now - ts).max(0) as f64 / 86_400.0;
@@ -23,7 +23,7 @@ fn weight(now: i64, ts: i64) -> f64 {
 /// Score of every channel over all hours.
 pub fn frequent_scores(log: &[Watch], now: i64) -> HashMap<&str, f64> {
     let mut m = HashMap::new();
-    for (url, ts, _) in log {
+    for (url, ts, _, _) in log {
         *m.entry(url.as_str()).or_insert(0.0) += weight(now, *ts);
     }
     m
@@ -32,7 +32,7 @@ pub fn frequent_scores(log: &[Watch], now: i64) -> HashMap<&str, f64> {
 /// Score of every channel counting only viewings near `hour` (one hour either side, around midnight too).
 pub fn typical_scores(log: &[Watch], now: i64, hour: i64) -> HashMap<&str, f64> {
     let mut m = HashMap::new();
-    for (url, ts, h) in log {
+    for (url, ts, h, _) in log {
         let diff = (h - hour).rem_euclid(24);
         if diff <= 1 || diff >= 23 {
             *m.entry(url.as_str()).or_insert(0.0) += weight(now, *ts);
@@ -92,6 +92,90 @@ pub fn lag_sentence(secs: i64) -> String {
     format!("Вы отстаёте от эфира на {}", duration_words(secs))
 }
 
+/// One interesting thing about the viewer (or the catalog) for the home screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fact {
+    pub title: &'static str,
+    pub body: String,
+}
+
+fn daypart(hour: i64) -> &'static str {
+    match hour {
+        0..=5 => "ночью",
+        6..=11 => "утром",
+        12..=17 => "днём",
+        _ => "вечером",
+    }
+}
+
+/// Facts for the home tile. `tz_offset` is the local time zone in seconds (to cut days correctly);
+/// `name_of` turns a channel url into its name. Rows from before durations were stored count as one viewing.
+pub fn facts(
+    log: &[Watch],
+    now: i64,
+    tz_offset: i64,
+    name_of: &dyn Fn(&str) -> Option<String>,
+    channels: usize,
+    with_archive: usize,
+) -> Vec<Fact> {
+    let mut out = Vec::new();
+    let secs_of = |w: &Watch| if w.3 > 0 { w.3 } else { MIN_WATCH_SECS };
+    let day = |ts: i64| (ts + tz_offset).div_euclid(86_400);
+    let today = day(now);
+
+    let day_secs: i64 = log.iter().filter(|w| day(w.1) == today).map(secs_of).sum();
+    if day_secs > 0 {
+        out.push(Fact { title: "Сегодня", body: format!("Вы смотрели телевизор {}", duration_words(day_secs)) });
+    }
+    let week: Vec<&Watch> = log.iter().filter(|w| today - day(w.1) < 7).collect();
+    let week_secs: i64 = week.iter().map(|w| secs_of(w)).sum();
+    if week_secs > day_secs && week_secs > 0 {
+        out.push(Fact { title: "За неделю", body: format!("Вы провели у телевизора {}", duration_words(week_secs)) });
+    }
+    let mut per_channel: HashMap<&str, i64> = HashMap::new();
+    for w in &week {
+        *per_channel.entry(w.0.as_str()).or_insert(0) += secs_of(w);
+    }
+    if let Some((url, _)) = per_channel
+        .iter()
+        .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+    {
+        if let Some(name) = name_of(url) {
+            out.push(Fact { title: "Любимый канал недели", body: name });
+        }
+    }
+    if per_channel.len() >= 2 {
+        out.push(Fact { title: "Разнообразие", body: format!("За неделю вы посмотрели {} разных каналов", per_channel.len()) });
+    }
+    let mut by_part: HashMap<&'static str, i64> = HashMap::new();
+    for w in log {
+        *by_part.entry(daypart(w.2)).or_insert(0) += secs_of(w);
+    }
+    if let Some((part, _)) = by_part.iter().max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0))) {
+        out.push(Fact { title: "Любимое время", body: format!("Чаще всего вы смотрите {part}") });
+    }
+    // Days in a row, counting back from today (or from yesterday if today has no viewing yet).
+    let days: std::collections::HashSet<i64> = log.iter().map(|w| day(w.1)).collect();
+    let mut d = if days.contains(&today) { today } else { today - 1 };
+    let mut streak = 0;
+    while days.contains(&d) {
+        streak += 1;
+        d -= 1;
+    }
+    if streak >= 2 {
+        out.push(Fact { title: "Серия", body: format!("{streak} {} подряд вы смотрите телевизор", plural(streak, "день", "дня", "дней")) });
+    }
+    if channels > 0 {
+        let body = if with_archive > 0 {
+            format!("{channels} каналов, у {with_archive} из них есть архив: можно смотреть прошедшие передачи")
+        } else {
+            format!("{channels} каналов")
+        };
+        out.push(Fact { title: "В каталоге", body });
+    }
+    out
+}
+
 /// "Вы остановились на 23-й минуте" for the "continue watching" tile.
 pub fn resume_sentence(pos_secs: i64) -> String {
     format!("Вы остановились на {}-й минуте", pos_secs.max(0) / 60 + 1)
@@ -104,7 +188,7 @@ mod tests {
     const DAY: i64 = 86_400;
 
     fn w(url: &str, days_ago: i64, hour: i64) -> Watch {
-        (url.to_string(), 100 * DAY - days_ago * DAY, hour)
+        (url.to_string(), 100 * DAY - days_ago * DAY, hour, 600)
     }
 
     #[test]
@@ -153,4 +237,30 @@ mod tests {
         assert_eq!(duration_words(2 * 3600 + 60), "2 часа 1 минуту");
         assert_eq!(resume_sentence(22 * 60 + 10), "Вы остановились на 23-й минуте");
     }
+
+    #[test]
+    fn facts_cover_today_week_streak_and_catalog() {
+        let tz = 3 * 3600;
+        let now = 100 * DAY + 20 * 3600; // 20:00 UTC = 23:00 local, local day 100
+        let name = |u: &str| Some(format!("name-{u}"));
+        let log: Vec<Watch> = vec![
+            ("a".into(), now - 3600, 22, 1800),
+            ("a".into(), now - DAY, 21, 3600),
+            ("b".into(), now - 2 * DAY, 21, 600),
+        ];
+        let f = facts(&log, now, tz, &name, 100, 40);
+        let title = |t: &str| f.iter().find(|x| x.title == t).map(|x| x.body.clone());
+        assert_eq!(title("Сегодня").unwrap(), "Вы смотрели телевизор 30 минут");
+        assert!(title("За неделю").unwrap().contains("1 час"));
+        assert_eq!(title("Любимый канал недели").unwrap(), "name-a");
+        assert_eq!(title("Любимое время").unwrap(), "Чаще всего вы смотрите вечером");
+        assert_eq!(title("Серия").unwrap(), "3 дня подряд вы смотрите телевизор");
+        assert!(title("В каталоге").unwrap().contains("у 40 из них"));
+        // nothing watched yet: only the catalog fact
+        let only = facts(&[], now, tz, &name, 5, 0);
+        assert_eq!(only.len(), 1);
+        assert_eq!(only[0].body, "5 каналов");
+        assert!(facts(&[], now, tz, &name, 0, 0).is_empty());
+    }
 }
+

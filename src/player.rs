@@ -210,6 +210,8 @@ pub struct MpvEngine {
     reconnect_enabled: Arc<AtomicBool>,
     is_reconnecting: Arc<AtomicBool>,
     timeshift_max_mb: u32,
+    /// Normal (forward, back) buffer sizes, restored after a pause.
+    normal_buffers: (&'static str, &'static str),
 }
 
 impl MpvEngine {
@@ -222,7 +224,14 @@ impl MpvEngine {
         }
 
         let low_mem = hwdec == "no";
-        let hwdec_opt = hwdec.to_string();
+        // "auto-copy" tries NVIDIA CUDA first and fails on many streams (errors and broken first
+        // frames on every channel switch, measured). VAAPI first works on Intel/AMD and most boards;
+        // the rest of the list is the old behaviour.
+        let hwdec_opt = if hwdec == "auto-copy" {
+            "vaapi-copy,nvdec-copy,auto-copy".to_string()
+        } else {
+            hwdec.to_string()
+        };
         let (fwd, back) = if low_mem {
             ("4MiB", "2MiB")
         } else {
@@ -238,6 +247,8 @@ impl MpvEngine {
                 init.set_option("vo", "gpu,x11")?;
                 init.set_option("gpu-api", "opengl")?;
             }
+            // Only real errors reach the console (providers send harmless "not rfc8216" warnings).
+            init.set_option("msg-level", "all=error")?;
             init.set_option("osc", "no")?;
             init.set_option("osd-level", 0i64)?;
             init.set_option("input-default-bindings", "no")?;
@@ -264,6 +275,7 @@ impl MpvEngine {
             reconnect_enabled: Arc::new(AtomicBool::new(true)),
             is_reconnecting: Arc::new(AtomicBool::new(false)),
             timeshift_max_mb,
+            normal_buffers: (fwd, back),
         })
     }
 
@@ -348,9 +360,15 @@ impl MpvEngine {
         let paused: bool = self.mpv.get_property("pause").unwrap_or(false);
         let next_paused = !paused;
         if next_paused {
+            // While paused keep reading the live stream into the disk buffer, far beyond the
+            // small live buffer, so a pause of several minutes can be continued without a gap.
             let max_bytes = format!("{}MiB", self.timeshift_max_mb.max(32));
+            let _ = self.mpv.set_property("demuxer-max-bytes", max_bytes.as_str());
             let _ = self.mpv.set_property("demuxer-max-back-bytes", max_bytes.as_str());
             let _ = self.mpv.set_property("cache-on-disk", "yes");
+        } else {
+            let _ = self.mpv.set_property("demuxer-max-bytes", self.normal_buffers.0);
+            let _ = self.mpv.set_property("demuxer-max-back-bytes", self.normal_buffers.1);
         }
         let _ = self.mpv.set_property("pause", next_paused);
         next_paused
@@ -359,12 +377,6 @@ impl MpvEngine {
     pub fn seek_relative(&self, seconds: i64) {
         let s = seconds.to_string();
         let _ = self.mpv.command("seek", &[s.as_str(), "relative"]);
-    }
-
-    /// Seeks to a percentage `[0.0, 100.0]` in archive/timeshift streams.
-    pub fn seek_percent(&self, percent: f64) {
-        let p = format!("{:.2}", percent.clamp(0.0, 100.0));
-        let _ = self.mpv.command("seek", &[p.as_str(), "absolute-percent"]);
     }
 
     /// Returns `(time_pos_secs, duration_secs, cache_duration_secs)` from `libmpv`.
@@ -393,6 +405,11 @@ impl MpvEngine {
         self.shutdown();
     }
 
+    /// True when mpv has nothing loaded (a stream failed to open or was lost).
+    pub fn is_idle(&self) -> bool {
+        self.mpv.get_property("idle-active").unwrap_or(false)
+    }
+
     pub fn timeshift_max_mb(&self) -> u32 {
         self.timeshift_max_mb
     }
@@ -416,27 +433,29 @@ impl MpvEngine {
         let next_ass = if next_line.is_empty() {
             String::new()
         } else {
-            format!("\\N{{\\fs20\\b0\\c&HCBD5E1&}}{}", escape_ass(next_line))
+            format!("\\N{{\\fs28\\b0\\c&HCBD5E1&}}{}", escape_ass(next_line))
         };
-        let status_color = if mode_or_status.contains("Потеря") {
+        let status_color = if mode_or_status.contains("Нет связи") {
             "6666FF" // soft red in ASS BGR
-        } else if mode_or_status.contains("Загрузка") || mode_or_status.contains("Пауза") {
+        } else if mode_or_status.contains("Ждём") || mode_or_status.contains("Пауза") {
             "4DD3FC" // amber in ASS BGR
-        } else if mode_or_status.contains("Архив") {
+        } else if mode_or_status.contains("Запись") || mode_or_status.contains("архив") {
             "99D334" // emerald in ASS BGR
         } else {
             "F8BD38" // sky-blue in ASS BGR
         };
         let ass = format!(
-            "{{\\an1\\pos(36,684)\\fs32\\b1\\c&HFFFFFF&\\3c&H090D14&\\bord3\\shad1}}{}   \
-             {{\\fs20\\b1\\c&H{status_color}&}}• {}\\N\
-             {{\\fs23\\b0\\c&HF8BD38&}}{}{}",
+            // Top-left: the control bar of the full-screen mode covers the bottom of the picture.
+            "{{\\an7\\pos(40,36)\\fs44\\b1\\c&HFFFFFF&\\3c&H090D14&\\bord3\\shad1}}{}   \
+             {{\\fs30\\b1\\c&H{status_color}&}}• {}\\N\
+             {{\\fs32\\b0\\c&HF8BD38&}}{}{}",
             escape_ass(channel_name),
             escape_ass(mode_or_status),
             escape_ass(now_line),
             next_ass,
         );
-        let _ = self.mpv.command("osd-overlay", &["1", "ass-events", ass.as_str()]);
+        // A fixed 1280x720 canvas: the text keeps its size on a 4K screen too.
+        let _ = self.mpv.command("osd-overlay", &["1", "ass-events", ass.as_str(), "1280", "720"]);
     }
 
     pub fn hide_mini_osd(&self) {

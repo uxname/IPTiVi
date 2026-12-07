@@ -43,3 +43,6 @@ pub const GROUPS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 pub const ALL_TV: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/></svg>"#;
 
 pub const HOME: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3 2 12h3v8h5v-6h4v6h5v-8h3L12 3z"/></svg>"#;
+
+pub const TV: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5.6l.7 2H17a1 1 0 0 1 0 2H7a1 1 0 0 1 0-2h1.9l.7-2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm0 2v10h16V6H4z"/></svg>"#;
+

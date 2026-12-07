@@ -25,7 +25,6 @@ pub(super) struct HomeConfig {
     /// Count viewings at all; off means nothing is recorded.
     pub stats: bool,
     pub start_on_home: bool,
-    pub start_fullscreen: bool,
 }
 
 impl HomeConfig {
@@ -38,13 +37,30 @@ impl HomeConfig {
             new: db.flag("home_new", true),
             stats: db.flag("stats_enabled", true),
             start_on_home: db.flag("start_on_home", true),
-            start_fullscreen: db.flag("start_fullscreen", false),
         }
+    }
+}
+
+/// What is being watched right now: counted in the statistics after `MIN_WATCH_SECS` of real
+/// watching (time on the home screen and pauses do not count), and the seconds keep growing.
+pub(super) struct WatchSession {
+    url: String,
+    last_tick: i64,
+    secs: i64,
+    saved: i64,
+    row: Option<i64>,
+}
+
+impl WatchSession {
+    pub fn new(url: &str, now: i64) -> Self {
+        Self { url: url.to_string(), last_tick: now, secs: 0, saved: 0, row: None }
     }
 }
 
 pub(super) struct HomeTile {
     channel_id: i64,
+    /// An information tile (statistics), not a channel.
+    info: bool,
     /// Small caption on the tile ("You stopped at minute 23", "Just started").
     note: String,
     resume: Option<ResumeEntry>,
@@ -65,6 +81,7 @@ impl IptiviApp {
     fn tile(channel_id: i64) -> HomeTile {
         HomeTile {
             channel_id,
+            info: false,
             note: String::new(),
             resume: None,
             digit: None,
@@ -218,6 +235,23 @@ impl IptiviApp {
             }
         }
 
+        // An information tile instead of one more channel: facts about the viewer and the catalog.
+        let tz = i64::from(Local::now().offset().local_minus_utc());
+        let with_archive = self
+            .channels
+            .iter()
+            .filter(|c| c.catchup != CatchupType::None || c.catchup_days > 0)
+            .count();
+        let name_of = |u: &str| by_url.get(u).map(|c| c.name.clone());
+        self.home_facts = home::facts(&log, now, tz, &name_of, self.channels.len(), with_archive);
+        if !self.home_facts.is_empty() {
+            let mut info = Self::tile(0);
+            info.info = true;
+            match rows.first_mut() {
+                Some(first) => first.tiles.insert(first.tiles.len().min(1), info),
+                None => rows.push(HomeRow { title: "Для вас", hint: "", tiles: vec![info], reshuffle: false }),
+            }
+        }
         self.home_shelves = rows.iter().map(|_| ScrollHandle::new()).collect();
         self.home_rows = rows;
         self.home_focus = (0, 0);
@@ -253,6 +287,10 @@ impl IptiviApp {
         let Some(tile) = self.home_rows.get(row).and_then(|r| r.tiles.get(col)) else {
             return;
         };
+        if tile.info {
+            self.home_fact_idx += 1;
+            return;
+        }
         let id = tile.channel_id;
         let resume = tile.resume.clone();
         self.active_view = ActiveView::Player;
@@ -331,18 +369,33 @@ impl IptiviApp {
 
     /// Counts a viewing once a channel was watched long enough. Called from the 0.5 s tick.
     pub(super) fn track_watch(&mut self) {
-        if !self.home_cfg.stats || self.active_view == ActiveView::Home {
+        let now = Self::now_ts();
+        let active = self.active_view != ActiveView::Home && !self.paused;
+        let hour = Local::now().hour() as i64;
+        let Some(w) = self.watch_started.as_mut() else {
+            return;
+        };
+        let dt = (now - w.last_tick).clamp(0, 2);
+        w.last_tick = now;
+        if active {
+            w.secs += dt;
+        }
+        if !self.home_cfg.stats {
             return;
         }
-        let now = Self::now_ts();
-        let hour = Local::now().hour() as i64;
-        if let Some((url, start, counted)) = self.watch_started.as_mut() {
-            if !*counted && now - *start >= MIN_WATCH_SECS {
-                *counted = true;
-                if let Ok(g) = self.db.lock() {
-                    let _ = g.log_watch(url, *start, hour);
-                }
+        let Ok(g) = self.db.lock() else {
+            return;
+        };
+        match w.row {
+            None if w.secs >= MIN_WATCH_SECS => {
+                w.row = g.log_watch(&w.url, now - w.secs, hour, w.secs).ok();
+                w.saved = w.secs;
             }
+            Some(row) if w.secs - w.saved >= 30 => {
+                g.update_watch_secs(row, w.secs);
+                w.saved = w.secs;
+            }
+            _ => {}
         }
     }
 
@@ -388,7 +441,6 @@ impl IptiviApp {
             "home_new" => &mut cfg.new,
             "stats_enabled" => &mut cfg.stats,
             "start_on_home" => &mut cfg.start_on_home,
-            "start_fullscreen" => &mut cfg.start_fullscreen,
             _ => return,
         };
         *slot = !*slot;
@@ -412,10 +464,13 @@ impl IptiviApp {
         tile: &HomeTile,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let focused = self.home_focus == (row, col);
+        if tile.info {
+            return self.home_info_tile(row, col, focused, cx);
+        }
         let Some(ch) = self.channels.iter().find(|c| c.id == tile.channel_id) else {
             return div().into_any_element();
         };
-        let focused = self.home_focus == (row, col);
         let now = Self::now_ts();
         let shift = (ch.tvg_shift_hours as i64) * 3600;
         let (cur, _, _) = self.current_and_next(ch);
@@ -575,28 +630,33 @@ impl IptiviApp {
     }
 
     pub(super) fn render_home(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let clock = Local::now().format("%H:%M").to_string();
         let empty = self.channels.is_empty();
-        let header_btn = |label: &'static str, handler: Box<dyn Fn(&mut Self)>, cx: &mut Context<Self>| {
-            div()
-                .px_5()
-                .py_2p5()
-                .rounded_full()
-                .bg(rgb(0x1B2434))
-                .hover(|s| s.bg(rgb(0x273244)))
-                .text_base()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(0xE2E8F0))
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        handler(this);
-                        cx.notify();
-                    }),
-                )
-                .child(label)
-        };
+        let mut buttons: Vec<gpui::AnyElement> = Vec::new();
+        if self.watch_started.is_some() {
+            buttons.push(self.bar_button("Вернуться к просмотру", Box::new(|t| t.leave_home()), cx));
+        }
+        if !empty {
+            buttons.push(self.bar_button(
+                "Все каналы",
+                Box::new(|t| {
+                    t.active_view = ActiveView::Player;
+                    t.sidebar_visible = true;
+                    if let Some(id) = t.selected_channel_id {
+                        t.tune_channel_by_id(id);
+                    }
+                }),
+                cx,
+            ));
+        }
+        buttons.push(self.bar_button(
+            "Настройки",
+            Box::new(|t| {
+                t.settings_return = ActiveView::Home;
+                t.active_view = ActiveView::Settings;
+            }),
+            cx,
+        ));
+        let bar = self.top_bar("Главная", buttons, cx);
 
         div()
             .flex_1()
@@ -604,62 +664,7 @@ impl IptiviApp {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(
-                div()
-                    .px_8()
-                    .pt_6()
-                    .pb_4()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .min_w_0()
-                            .items_baseline()
-                            .gap_4()
-                            .child(
-                                div()
-                                    .text_3xl()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .child("Главная"),
-                            )
-                            .child(div().text_2xl().text_color(rgb(0x94A3B8)).child(clock))
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_shrink_0()
-                            .gap_3()
-                            .when(self.watch_started.is_some(), |d| {
-                                d.child(header_btn(
-                                    "Вернуться к просмотру",
-                                    Box::new(|t| t.leave_home()),
-                                    cx,
-                                ))
-                            })
-                            .when(!empty, |d| d.child(header_btn(
-                                "Все каналы",
-                                Box::new(|t| {
-                                    t.active_view = ActiveView::Player;
-                                    t.sidebar_visible = true;
-                                    if let Some(id) = t.selected_channel_id {
-                                        t.tune_channel_by_id(id);
-                                    }
-                                }),
-                                cx,
-                            )))
-                            .child(header_btn(
-                                "Настройки",
-                                Box::new(|t| {
-                                    t.settings_return = ActiveView::Home;
-                                    t.active_view = ActiveView::Settings;
-                                }),
-                                cx,
-                            )),
-                    ),
-            )
-            .child(self.render_catalog_tabs(cx))
+            .child(bar)
             .when(
                 self.import_in_progress.load(Ordering::SeqCst) || self.home_notice.is_some(),
                 |d| {
@@ -845,7 +850,6 @@ impl IptiviApp {
             "home_new" => c.new,
             "stats_enabled" => c.stats,
             "start_on_home" => c.start_on_home,
-            "start_fullscreen" => c.start_fullscreen,
             _ => false,
         }
     }
@@ -935,7 +939,6 @@ impl IptiviApp {
                     .child("Главная страница"),
             )
             .child(self.flag_row("start_on_home", "При запуске открывать главную", "Если выключить, сразу включится последний канал", cx))
-            .child(self.flag_row("start_fullscreen", "Запускать на весь экран", "", cx))
             .child(self.flag_row("home_resume", "Продолжить", "Последний канал и недосмотренные передачи", cx))
             .child(self.flag_row("home_favorites", "Избранное", "", cx))
             .child(self.flag_row("home_typical", "Обычно в это время вы смотрите", "", cx))
@@ -1052,7 +1055,7 @@ impl IptiviApp {
             .top_0()
             .right(px(8.0))
             .h(px(view_h))
-            .occlude()
+            .block_mouse_except_scroll()
             .flex()
             .flex_col()
             .items_center()
@@ -1102,7 +1105,7 @@ impl IptiviApp {
                 .bg(rgb(0x2563EB))
                 .hover(|s| s.bg(rgb(0x3B82F6)))
                 .shadow_lg()
-                .occlude()
+                .block_mouse_except_scroll()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -1148,5 +1151,77 @@ fn scroll_x_by(h: &ScrollHandle, dx: f32) {
     let max = f32::from(h.max_offset().x);
     let target = (-f32::from(h.offset().x) + dx).clamp(0.0, max);
     h.set_offset(gpui::point(px(-target), h.offset().y));
+}
+
+impl IptiviApp {
+    /// The statistics tile: one fact at a time, a click shows the next one.
+    fn home_info_tile(&self, row: usize, col: usize, focused: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let n = self.home_facts.len().max(1);
+        let day = (Self::now_ts() / 86_400) as usize;
+        let fact = self.home_facts.get((day + self.home_fact_idx) % n);
+        let (title, body) = fact
+            .map(|f| (f.title.to_string(), f.body.clone()))
+            .unwrap_or_default();
+        let inner = div()
+            .absolute()
+            .when(focused, |d| {
+                d.top(px(-LIFT)).left(px(-LIFT)).w(px(TILE_W + 2.0 * LIFT)).h(px(TILE_H + 2.0 * LIFT)).shadow_lg()
+            })
+            .when(!focused, |d| d.top_0().left_0().w(px(TILE_W)).h(px(TILE_H)))
+            .p_4()
+            .rounded_2xl()
+            .bg(if focused { rgb(0x1D4ED8) } else { rgb(0x1E3A8A) })
+            .border_2()
+            .border_color(if focused { rgb(0x93C5FD) } else { rgb(0x2563EB) })
+            .flex()
+            .flex_col()
+            .justify_between()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(0xBFDBFE))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .pt_2()
+                    .overflow_hidden()
+                    .line_clamp(4)
+                    .text_xl()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(0xFFFFFF))
+                    .child(body),
+            )
+            .child(
+                div()
+                    .text_base()
+                    .text_color(rgb(0xBFDBFE))
+                    .child(if n > 1 { "Нажмите: ещё факт" } else { "" }),
+            );
+        div()
+            .id(("home-tile", row * 100 + col))
+            .relative()
+            .flex_shrink_0()
+            .w(px(TILE_W))
+            .h(px(TILE_H))
+            .cursor_pointer()
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered && this.home_focus != (row, col) {
+                    this.home_focus = (row, col);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.activate_tile(row, col);
+                    cx.notify();
+                }),
+            )
+            .child(inner)
+            .into_any_element()
+    }
 }
 

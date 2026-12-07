@@ -11,6 +11,13 @@ pub enum CatchupType {
     Xtream,
 }
 
+impl Channel {
+    /// An address for the archive can be built (a type or a template is given).
+    pub fn has_archive(&self) -> bool {
+        self.catchup != CatchupType::None || !self.catchup_source.is_empty()
+    }
+}
+
 impl CatchupType {
     pub fn from_str(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {

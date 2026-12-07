@@ -146,6 +146,10 @@ fn main() {
         let guard_clone = Arc::clone(&guard_holder);
         cx.open_window(
             WindowOptions {
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some("TV".into()),
+                    ..Default::default()
+                }),
                 window_bounds: Some(if size_given {
                     WindowBounds::Windowed(bounds)
                 } else {
