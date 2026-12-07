@@ -105,6 +105,8 @@ pub struct IptiviApp {
     osd_visible: bool,
     osd_hide_at_ts: Option<i64>,
     last_osd_mouse_at: std::time::Instant,
+    /// Last channel change by the mouse wheel over the video (one turn sends dozens of events).
+    last_wheel_step: std::time::Instant,
     last_buffering: bool,
     last_reconnecting: bool,
     fullscreen: bool,
@@ -329,6 +331,7 @@ impl IptiviApp {
             osd_visible: false,
             osd_hide_at_ts: None,
             last_osd_mouse_at: std::time::Instant::now() - Duration::from_secs(10),
+            last_wheel_step: std::time::Instant::now() - Duration::from_secs(10),
             last_buffering: false,
             last_reconnecting: false,
             fullscreen: false,
@@ -2698,13 +2701,13 @@ impl IptiviApp {
                     ScrollDelta::Lines(p) => p.y,
                     ScrollDelta::Pixels(p) => p.y.into(),
                 };
-                if dy > 0.0 {
-                    this.step_channel(-1);
-                    cx.notify();
-                } else if dy < 0.0 {
-                    this.step_channel(1);
-                    cx.notify();
+                // A wheel turn or a touchpad swipe is a burst of events: one channel per half second.
+                if dy == 0.0 || this.last_wheel_step.elapsed() < Duration::from_millis(500) {
+                    return;
                 }
+                this.last_wheel_step = std::time::Instant::now();
+                this.step_channel(if dy > 0.0 { -1 } else { 1 });
+                cx.notify();
             }))
             .when(!info.is_empty(), |d| {
                 d.child(
