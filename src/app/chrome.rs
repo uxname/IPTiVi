@@ -157,6 +157,7 @@ impl IptiviApp {
     ) -> gpui::AnyElement {
         let focused = self.focused_input == which;
         let (w1, w2, w3) = (which.clone(), which.clone(), which.clone());
+        let shown = self.field_display(&which, placeholder, false);
         div()
             .flex()
             .gap_2()
@@ -176,33 +177,28 @@ impl IptiviApp {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
-                            this.focused_input = w1.clone();
+                            this.focus_input(w1.clone());
                             cx.notify();
                         }),
                     )
-                    .child(if value.is_empty() { placeholder.to_string() } else { value.to_string() }),
+                    .child(shown),
             )
-            .child(self.svg_circle_btn(
-                icons::PASTE,
-                44.0,
-                20.0,
+            .child(self.pill_btn(
+                "Вставить",
                 false,
                 cx.listener(move |this, _, _, cx| {
-                    this.focused_input = w2.clone();
+                    this.focus_input(w2.clone());
                     if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                        this.clear_focused();
                         this.paste_into_focused(&text);
                     }
                     cx.notify();
                 }),
             ))
-            .child(self.svg_circle_btn(
-                icons::CLOSE,
-                44.0,
-                18.0,
+            .child(self.pill_btn(
+                "Очистить",
                 false,
                 cx.listener(move |this, _, _, cx| {
-                    this.focused_input = w3.clone();
+                    this.focus_input(w3.clone());
                     this.clear_focused();
                     cx.notify();
                 }),
@@ -210,4 +206,3 @@ impl IptiviApp {
             .into_any_element()
     }
 }
-

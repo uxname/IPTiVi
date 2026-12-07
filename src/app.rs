@@ -10,6 +10,7 @@ const BOTTOM_BAR_H: f32 = 150.0;
 use crate::catchup::{build_catchup_url, build_catchup_url_at};
 use crate::db::Database;
 use crate::icons;
+use crate::textedit;
 use crate::logger;
 use crate::logos::{LogoCache, default_cache_dir};
 use crate::models::{CatchupType, Channel, EpgProgram, PlaylistSource};
@@ -71,6 +72,7 @@ pub struct IptiviApp {
     search_query: String,
     active_view: ActiveView,
     focused_input: FocusedInput,
+    input_cursor: usize,
     m3u_input: String,
     xmltv_input: String,
     xtream_server: String,
@@ -258,6 +260,7 @@ impl IptiviApp {
                 _ => ActiveView::Player,
             },
             focused_input: FocusedInput::None,
+            input_cursor: 0,
             m3u_input: String::new(),
             xmltv_input: String::new(),
             xtream_server: String::new(),
@@ -1235,37 +1238,73 @@ impl IptiviApp {
         }
     }
 
-    fn paste_into_focused(&mut self, raw: &str) {
-        let clean = raw.trim_matches(&['\r', '\n'][..]);
-        match self.focused_input {
-            FocusedInput::Search => {
-                self.search_query.push_str(clean);
-                self.rebuild_filtered_cache();
-            }
-            FocusedInput::CatalogName => self.catalog_name_input.push_str(clean),
-            FocusedInput::M3uInput => self.m3u_input.push_str(clean),
-            FocusedInput::XmltvInput => self.xmltv_input.push_str(clean),
-            FocusedInput::XtreamServer => self.xtream_server.push_str(clean),
-            FocusedInput::XtreamUser => self.xtream_user.push_str(clean),
-            FocusedInput::XtreamPass => self.xtream_pass.push_str(clean),
-            FocusedInput::None => {}
+    fn field_ref(&self, f: &FocusedInput) -> Option<&String> {
+        match f {
+            FocusedInput::Search => Some(&self.search_query),
+            FocusedInput::CatalogName => Some(&self.catalog_name_input),
+            FocusedInput::M3uInput => Some(&self.m3u_input),
+            FocusedInput::XmltvInput => Some(&self.xmltv_input),
+            FocusedInput::XtreamServer => Some(&self.xtream_server),
+            FocusedInput::XtreamUser => Some(&self.xtream_user),
+            FocusedInput::XtreamPass => Some(&self.xtream_pass),
+            FocusedInput::None => None,
         }
     }
 
-    fn clear_focused(&mut self) {
-        match self.focused_input {
-            FocusedInput::Search => {
-                self.search_query.clear();
+    fn field_mut(&mut self, f: &FocusedInput) -> Option<&mut String> {
+        match f {
+            FocusedInput::Search => Some(&mut self.search_query),
+            FocusedInput::CatalogName => Some(&mut self.catalog_name_input),
+            FocusedInput::M3uInput => Some(&mut self.m3u_input),
+            FocusedInput::XmltvInput => Some(&mut self.xmltv_input),
+            FocusedInput::XtreamServer => Some(&mut self.xtream_server),
+            FocusedInput::XtreamUser => Some(&mut self.xtream_user),
+            FocusedInput::XtreamPass => Some(&mut self.xtream_pass),
+            FocusedInput::None => None,
+        }
+    }
+
+    /// Ставит фокус в поле, курсор — в конец текста.
+    fn focus_input(&mut self, which: FocusedInput) {
+        self.input_cursor = self.field_ref(&which).map_or(0, |s| textedit::end(s));
+        self.focused_input = which;
+    }
+
+    /// Применяет правку к сфокусированному полю; `f` получает текст и курсор, возвращает новый курсор.
+    fn edit_focused(&mut self, f: impl FnOnce(&mut String, usize) -> usize) {
+        let which = self.focused_input.clone();
+        let cur = self.input_cursor;
+        if let Some(new) = self.field_mut(&which).map(|s| f(s, cur)) {
+            self.input_cursor = new;
+            if which == FocusedInput::Search {
                 self.rebuild_filtered_cache();
             }
-            FocusedInput::CatalogName => self.catalog_name_input.clear(),
-            FocusedInput::M3uInput => self.m3u_input.clear(),
-            FocusedInput::XmltvInput => self.xmltv_input.clear(),
-            FocusedInput::XtreamServer => self.xtream_server.clear(),
-            FocusedInput::XtreamUser => self.xtream_user.clear(),
-            FocusedInput::XtreamPass => self.xtream_pass.clear(),
-            FocusedInput::None => {}
         }
+    }
+
+    /// Показ значения поля: в фокусе — с меткой курсора; пустое поле показывает подсказку.
+    fn field_display(&self, which: &FocusedInput, placeholder: &str, mask: bool) -> String {
+        let value = self.field_ref(which).map(String::as_str).unwrap_or("");
+        let focused = self.focused_input == *which;
+        let shown = if mask { "•".repeat(value.chars().count()) } else { value.to_string() };
+        match (focused, value.is_empty()) {
+            (true, true) => format!("{}{placeholder}", textedit::CARET),
+            (true, false) => textedit::with_caret(&shown, self.input_cursor),
+            (false, true) => placeholder.to_string(),
+            (false, false) => shown,
+        }
+    }
+
+    fn paste_into_focused(&mut self, raw: &str) {
+        let clean = raw.trim_matches(&['\r', '\n'][..]);
+        self.edit_focused(|s, c| textedit::insert(s, c, clean));
+    }
+
+    fn clear_focused(&mut self) {
+        self.edit_focused(|s, _| {
+            s.clear();
+            0
+        });
     }
 
     fn handle_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1302,32 +1341,25 @@ impl IptiviApp {
                     if mods.control {
                         self.clear_focused();
                     } else {
-                        match self.focused_input {
-                            FocusedInput::Search => {
-                                self.search_query.pop();
-                                self.rebuild_filtered_cache();
-                            }
-                            FocusedInput::CatalogName => {
-                                self.catalog_name_input.pop();
-                            }
-                            FocusedInput::M3uInput => {
-                                self.m3u_input.pop();
-                            }
-                            FocusedInput::XmltvInput => {
-                                self.xmltv_input.pop();
-                            }
-                            FocusedInput::XtreamServer => {
-                                self.xtream_server.pop();
-                            }
-                            FocusedInput::XtreamUser => {
-                                self.xtream_user.pop();
-                            }
-                            FocusedInput::XtreamPass => {
-                                self.xtream_pass.pop();
-                            }
-                            FocusedInput::None => {}
-                        }
+                        self.edit_focused(textedit::delete_left);
                     }
+                    cx.notify();
+                    return;
+                }
+                "delete" => {
+                    self.edit_focused(textedit::delete_right);
+                    cx.notify();
+                    return;
+                }
+                "left" | "right" | "home" | "end" => {
+                    let value = self.field_ref(&self.focused_input).cloned().unwrap_or_default();
+                    let cur = self.input_cursor;
+                    self.input_cursor = match key {
+                        "left" => textedit::left(&value, cur),
+                        "right" => textedit::right(&value, cur),
+                        "home" => textedit::home(),
+                        _ => textedit::end(&value),
+                    };
                     cx.notify();
                     return;
                 }
@@ -1350,19 +1382,7 @@ impl IptiviApp {
                 _ => {
                     if let Some(ch) = &event.keystroke.key_char {
                         if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
-                            match self.focused_input {
-                                FocusedInput::Search => {
-                                    self.search_query.push_str(ch);
-                                    self.rebuild_filtered_cache();
-                                }
-                                FocusedInput::CatalogName => self.catalog_name_input.push_str(ch),
-                                FocusedInput::M3uInput => self.m3u_input.push_str(ch),
-                                FocusedInput::XmltvInput => self.xmltv_input.push_str(ch),
-                                FocusedInput::XtreamServer => self.xtream_server.push_str(ch),
-                                FocusedInput::XtreamUser => self.xtream_user.push_str(ch),
-                                FocusedInput::XtreamPass => self.xtream_pass.push_str(ch),
-                                FocusedInput::None => {}
-                            }
+                            self.edit_focused(|s, c| textedit::insert(s, c, ch));
                             cx.notify();
                             return;
                         }
@@ -1433,7 +1453,7 @@ impl IptiviApp {
             "i" => self.toggle_osd(),
             "m" => self.toggle_mute(),
             "/" => {
-                self.focused_input = FocusedInput::Search;
+                self.focus_input(FocusedInput::Search);
             }
             "h" => self.open_home(),
             "+" | "=" | "plus" | "equal" => self.adjust_volume(10),
@@ -1669,11 +1689,7 @@ impl IptiviApp {
         // Wide enough for the word "Настройки" under its icon.
         let rail_w = if win_w >= 900.0 { 88.0 } else if win_w >= 780.0 { 78.0 } else { 66.0 };
         let search_focused = self.focused_input == FocusedInput::Search;
-        let search_text = if self.search_query.is_empty() {
-            "Поиск канала...".to_string()
-        } else {
-            self.search_query.clone()
-        };
+        let search_text = self.field_display(&FocusedInput::Search, "Поиск канала...", false);
         let active_group_label = match &self.group_filter {
             GroupFilter::Group(g) => Some(g.clone()),
             _ => None,
@@ -1848,7 +1864,7 @@ impl IptiviApp {
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
-                                            this.focused_input = FocusedInput::Search;
+                                            this.focus_input(FocusedInput::Search);
                                             cx.notify();
                                         }),
                                     )
@@ -1887,6 +1903,7 @@ impl IptiviApp {
                                                     cx.listener(|this, _, _, cx| {
                                                         cx.stop_propagation();
                                                         this.search_query.clear();
+                                                        this.input_cursor = 0;
                                                         this.rebuild_filtered_cache();
                                                         cx.notify();
                                                     }),
@@ -3077,15 +3094,11 @@ impl IptiviApp {
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(|this, _, _, cx| {
-                                                    this.focused_input = FocusedInput::XtreamServer;
+                                                    this.focus_input(FocusedInput::XtreamServer);
                                                     cx.notify();
                                                 }),
                                             )
-                                            .child(if self.xtream_server.is_empty() {
-                                                "Сервер (http://host:port)".to_string()
-                                            } else {
-                                                self.xtream_server.clone()
-                                            }),
+                                            .child(self.field_display(&FocusedInput::XtreamServer, "Сервер (http://host:port)", false)),
                                     )
                                     .child(
                                         div()
@@ -3109,15 +3122,11 @@ impl IptiviApp {
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(|this, _, _, cx| {
-                                                    this.focused_input = FocusedInput::XtreamUser;
+                                                    this.focus_input(FocusedInput::XtreamUser);
                                                     cx.notify();
                                                 }),
                                             )
-                                            .child(if self.xtream_user.is_empty() {
-                                                "Логин".to_string()
-                                            } else {
-                                                self.xtream_user.clone()
-                                            }),
+                                            .child(self.field_display(&FocusedInput::XtreamUser, "Логин", false)),
                                     )
                                     .child(
                                         div()
@@ -3141,15 +3150,11 @@ impl IptiviApp {
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(|this, _, _, cx| {
-                                                    this.focused_input = FocusedInput::XtreamPass;
+                                                    this.focus_input(FocusedInput::XtreamPass);
                                                     cx.notify();
                                                 }),
                                             )
-                                            .child(if self.xtream_pass.is_empty() {
-                                                "Пароль".to_string()
-                                            } else {
-                                                "•".repeat(self.xtream_pass.chars().count())
-                                            }),
+                                            .child(self.field_display(&FocusedInput::XtreamPass, "Пароль", true)),
                                     )
                                     .child(self.pill_btn(
                                         "Войти по логину и паролю",
@@ -3200,14 +3205,14 @@ impl IptiviApp {
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(|this, _, _, cx| {
-                                                    this.focused_input = FocusedInput::M3uInput;
+                                                    this.focus_input(FocusedInput::M3uInput);
                                                     cx.notify();
                                                 }),
                                             )
                                             .on_mouse_down(
                                                 MouseButton::Middle,
                                                 cx.listener(|this, _, _, cx| {
-                                                    this.focused_input = FocusedInput::M3uInput;
+                                                    this.focus_input(FocusedInput::M3uInput);
                                                     if let Some(text) = cx
                                                         .read_from_primary()
                                                         .or_else(|| cx.read_from_clipboard())
@@ -3218,35 +3223,28 @@ impl IptiviApp {
                                                     cx.notify();
                                                 }),
                                             )
-                                            .child(if self.m3u_input.is_empty() {
-                                                "Кликните и вставьте (Ctrl+V) ссылку на список каналов".to_string()
-                                            } else {
-                                                self.m3u_input.clone()
-                                            }),
+                                            .child(self.field_display(&FocusedInput::M3uInput, "Кликните и вставьте (Ctrl+V) ссылку на список каналов", false)),
                                     )
-                                    .child(self.svg_circle_btn(
-                                        icons::PASTE,
-                                        38.0,
-                                        18.0,
+                                    .child(self.pill_btn(
+                                        "Вставить",
                                         false,
                                         cx.listener(|this, _, _, cx| {
-                                            this.focused_input = FocusedInput::M3uInput;
+                                            this.focus_input(FocusedInput::M3uInput);
                                             if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                                                this.m3u_input = text.trim_matches(&['\r', '\n'][..]).to_string();
+                                                this.paste_into_focused(&text);
                                             }
                                             cx.notify();
                                         }),
                                     ))
-                                    .child(self.svg_circle_btn(
-                                        icons::CLOSE,
-                                        38.0,
-                                        16.0,
+                                    .child(self.pill_btn(
+                                        "Очистить",
                                         false,
                                         cx.listener(|this, _, _, cx| {
-                                            this.m3u_input.clear();
+                                            this.focus_input(FocusedInput::M3uInput);
+                                            this.clear_focused();
                                             cx.notify();
                                         }),
-                                    )),
+                                    ))
                             ),
                     )
                     .child(
@@ -3288,14 +3286,14 @@ impl IptiviApp {
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(|this, _, _, cx| {
-                                                    this.focused_input = FocusedInput::XmltvInput;
+                                                    this.focus_input(FocusedInput::XmltvInput);
                                                     cx.notify();
                                                 }),
                                             )
                                             .on_mouse_down(
                                                 MouseButton::Middle,
                                                 cx.listener(|this, _, _, cx| {
-                                                    this.focused_input = FocusedInput::XmltvInput;
+                                                    this.focus_input(FocusedInput::XmltvInput);
                                                     if let Some(text) = cx
                                                         .read_from_primary()
                                                         .or_else(|| cx.read_from_clipboard())
@@ -3306,35 +3304,28 @@ impl IptiviApp {
                                                     cx.notify();
                                                 }),
                                             )
-                                            .child(if self.xmltv_input.is_empty() {
-                                                "Кликните и вставьте (Ctrl+V) ссылку на программу".to_string()
-                                            } else {
-                                                self.xmltv_input.clone()
-                                            }),
+                                            .child(self.field_display(&FocusedInput::XmltvInput, "Кликните и вставьте (Ctrl+V) ссылку на программу", false)),
                                     )
-                                    .child(self.svg_circle_btn(
-                                        icons::PASTE,
-                                        38.0,
-                                        18.0,
+                                    .child(self.pill_btn(
+                                        "Вставить",
                                         false,
                                         cx.listener(|this, _, _, cx| {
-                                            this.focused_input = FocusedInput::XmltvInput;
+                                            this.focus_input(FocusedInput::XmltvInput);
                                             if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                                                this.xmltv_input = text.trim_matches(&['\r', '\n'][..]).to_string();
+                                                this.paste_into_focused(&text);
                                             }
                                             cx.notify();
                                         }),
                                     ))
-                                    .child(self.svg_circle_btn(
-                                        icons::CLOSE,
-                                        38.0,
-                                        16.0,
+                                    .child(self.pill_btn(
+                                        "Очистить",
                                         false,
                                         cx.listener(|this, _, _, cx| {
-                                            this.xmltv_input.clear();
+                                            this.focus_input(FocusedInput::XmltvInput);
+                                            this.clear_focused();
                                             cx.notify();
                                         }),
-                                    )),
+                                    ))
                             ),
                     )
                     .child(
@@ -3593,6 +3584,7 @@ impl IptiviApp {
                             ("C", "следующий каталог"),
                             ("B", "вернуться на прошлый канал"),
                             ("/", "поиск канала"),
+                            ("В поле", "← → Home End Delete — править текст в поле"),
                             ("Esc", "закрыть экран или выйти из полного экрана"),
                         ]
                         .into_iter()

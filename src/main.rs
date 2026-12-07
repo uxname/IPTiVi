@@ -11,6 +11,7 @@ mod phone_setup;
 mod player;
 mod search;
 mod single_instance;
+mod textedit;
 mod xmltv;
 
 use app::IptiviApp;
