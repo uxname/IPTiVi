@@ -84,7 +84,7 @@ impl IptiviApp {
         };
         div()
             .w_full()
-            .max_w(px(760.0))
+            .max_w(self.u(760.0))
             .p_10()
             .rounded_2xl()
             .bg(rgb(0x111620))
@@ -96,14 +96,14 @@ impl IptiviApp {
             .gap_5()
             .child(
                 div()
-                    .w(px(96.0))
-                    .h(px(96.0))
+                    .w(self.u(96.0))
+                    .h(self.u(96.0))
                     .rounded_full()
                     .bg(mark_bg)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(48.0))
+                    .text_size(self.u(48.0))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(rgb(0xFFFFFF))
                     .child(mark),
@@ -124,7 +124,7 @@ impl IptiviApp {
                                     this.close_phone_setup();
                                     cx.notify();
                                 }))
-                                .min_w(px(240.0)),
+                                .min_w(self.u(240.0)),
                             )
                         })
                         .when(!ok, |d| {
@@ -141,9 +141,12 @@ impl IptiviApp {
     pub(super) fn render_phone_setup(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         // The QR code must never shrink below what a phone camera reads, nor leave the window:
         // its size follows the window, and the text next to it wraps.
-        let wide = self.last_win_w >= 1600.0;
-        let small = self.last_win_w < 1100.0;
-        let cell = if wide { 12.0 } else if small { 7.0 } else { CELL };
+        // Width classes in scale-1 pixels, so a 1920x1080 TV gets the 1280x720 layout, only bigger.
+        let base_w = self.last_win_w / self.ui_k;
+        let wide = base_w >= 1600.0;
+        let small = base_w < 1100.0;
+        // Whole pixels: fractional modules leave hairlines between them.
+        let cell = ((if wide { 12.0 } else if small { 7.0 } else { CELL }) * self.ui_k).round();
         let step = move |n: &'static str, text: &'static str| {
             div()
                 .min_w_0()
@@ -152,8 +155,8 @@ impl IptiviApp {
                 .gap_4()
                 .child(
                     div()
-                        .w(px(48.0))
-                        .h(px(48.0))
+                        .w(self.u(48.0))
+                        .h(self.u(48.0))
                         .flex_shrink_0()
                         .rounded_full()
                         .bg(rgb(0x2563EB))
@@ -203,7 +206,7 @@ impl IptiviApp {
             let text = div()
                 .flex_1()
                 .min_w_0()
-                .max_w(px(680.0))
+                .max_w(self.u(680.0))
                 .flex()
                 .flex_col()
                 .gap_5()
@@ -234,7 +237,7 @@ impl IptiviApp {
                 });
             div()
                 .w_full()
-                .max_w(px(1400.0))
+                .max_w(self.u(1400.0))
                 .min_w_0()
                 .flex()
                 .items_center()
@@ -245,7 +248,7 @@ impl IptiviApp {
                 .into_any_element()
         } else {
             div()
-                .max_w(px(640.0))
+                .max_w(self.u(640.0))
                 .flex()
                 .flex_col()
                 .items_center()

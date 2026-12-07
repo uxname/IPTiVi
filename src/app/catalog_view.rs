@@ -218,7 +218,7 @@ impl IptiviApp {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(240.0))
+                            .min_w(self.u(240.0))
                             .flex()
                             .flex_col()
                             .child(
@@ -296,7 +296,7 @@ impl IptiviApp {
         handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> gpui::Div {
         div()
-            .min_h(px(64.0))
+            .min_h(self.u(64.0))
             .px_5()
             .py_3()
             .rounded_xl()
@@ -329,8 +329,8 @@ impl IptiviApp {
 
     /// The unfolded list of channel groups: one line with a check box per group.
     pub(super) fn render_groups_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        // Two columns when the settings column is wide enough (it is at most 1100 px).
-        let two = self.last_win_w >= 1100.0;
+        // Two columns when the settings column is wide enough (it is at most 1100 px times the scale).
+        let two = self.last_win_w >= 1100.0 * self.ui_k;
         div()
             .flex()
             .flex_col()
@@ -353,7 +353,7 @@ impl IptiviApp {
                             .p_1()
                             .child(
                                 div()
-                                    .min_h(px(52.0))
+                                    .min_h(self.u(52.0))
                                     .px_4()
                                     .py_2()
                                     .rounded_lg()
@@ -372,8 +372,8 @@ impl IptiviApp {
                                     )
                                     .child(
                                         div()
-                                            .w(px(30.0))
-                                            .h(px(30.0))
+                                            .w(self.u(30.0))
+                                            .h(self.u(30.0))
                                             .flex_shrink_0()
                                             .rounded_md()
                                             .border_2()
@@ -416,7 +416,8 @@ pub(super) const HINT: u32 = 0xC0C8D2;
 pub(super) fn settings_card(title: &'static str) -> gpui::Div {
     div()
         .w_full()
-        .max_w(px(1100.0))
+        // 1100 px at scale 1; rem follows ui_k, so the column grows on a TV (w_full keeps it inside the window).
+        .max_w(gpui::rems(1100.0 / 16.0))
         .flex_shrink_0()
         .p_6()
         .rounded_2xl()
@@ -438,14 +439,14 @@ pub(super) fn settings_card(title: &'static str) -> gpui::Div {
         )
 }
 
-/// A big button (56 px high: easy to hit). `filled` is the main action, else an outlined one.
+/// A big button (56 px high at scale 1, more on a TV: easy to hit). `filled` is the main action, else an outlined one.
 pub(super) fn big_btn(
     label: impl Into<SharedString>,
     filled: bool,
     handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::Div {
     div()
-        .h(px(56.0))
+        .h(gpui::rems(56.0 / 16.0))
         .px_6()
         .flex()
         .flex_shrink_0()

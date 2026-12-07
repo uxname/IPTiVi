@@ -272,7 +272,7 @@ impl IptiviApp {
             search_query: String::new(),
             active_view: match init_view {
                 Some("epg") => ActiveView::EpgGrid,
-                Some("settings") | Some("settings-all") => ActiveView::Settings,
+                Some("settings") | Some("settings-all") | Some("settings-groups") | Some("settings-form") => ActiveView::Settings,
                 Some("home") => ActiveView::Home,
                 _ if home_cfg.start_on_home => ActiveView::Home,
                 _ => ActiveView::Player,
@@ -389,7 +389,27 @@ impl IptiviApp {
             app.add_form_open = true;
             app.xtream_open = true;
         }
-        if init_view == Some("phone") {
+        // Developer views for checking screens by eye; they change nothing in the database.
+        if init_view == Some("settings-groups") {
+            app.settings_groups_open = true;
+            app.settings_keys_open = true;
+            // Card 1 is "Просмотр": the groups are inside it.
+            app.settings_scroll.scroll_to_item(1);
+        }
+        if init_view == Some("settings-form") {
+            app.add_form_open = true;
+            app.settings_scroll.scroll_to_item(1);
+        }
+        if let Some(v @ ("phone-done" | "phone-error")) = init_view {
+            // The phone screen right after a link came: the typical success or failure text.
+            app.phone_received = true;
+            app.home_notice = Some(if v == "phone-done" {
+                format!("{IMPORT_OK} Импорт завершён (Каналов: 245, Программ EPG: 18734)")
+            } else {
+                "Ошибка загрузки (прежний список сохранён): сервер не ответил за 30 секунд".to_string()
+            });
+            app.active_view = ActiveView::Phone;
+        } else if init_view == Some("phone") {
             app.open_phone_setup();
         } else if app.active_view == ActiveView::Home {
             app.rebuild_home();
@@ -3160,7 +3180,7 @@ impl IptiviApp {
                             .text_lg()
                             .child(
                                 div()
-                                    .w(px(90.0))
+                                    .w(self.u(90.0))
                                     .flex_shrink_0()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgb(0xF8FAFC))
@@ -3235,8 +3255,8 @@ impl IptiviApp {
                     .child(
                         div()
                             .flex_1()
-                            .min_w(px(280.0))
-                            .min_h(px(56.0))
+                            .min_w(self.u(280.0))
+                            .min_h(self.u(56.0))
                             .px_4()
                             .py_3()
                             .rounded_xl()

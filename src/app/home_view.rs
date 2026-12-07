@@ -894,7 +894,7 @@ impl IptiviApp {
                 .child(
                     div()
                         .w_full()
-                        .h(px(if low { 60.0 } else { 76.0 }))
+                        .h(self.u(if low { 60.0 } else { 76.0 }))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -929,7 +929,7 @@ impl IptiviApp {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(820.0))
+                    .max_w(self.u(820.0))
                     .when(low, |d| d.px_8().py_5()).when(!low, |d| d.p_10())
                     .rounded_2xl()
                     .bg(rgb(0x111620))
@@ -941,7 +941,7 @@ impl IptiviApp {
                     .when(low, |d| d.gap_3()).when(!low, |d| d.gap_6())
                     .child(
                         div()
-                            .text_size(px(if low { 30.0 } else { 40.0 }))
+                            .text_size(self.u(if low { 30.0 } else { 40.0 }))
                             .font_weight(gpui::FontWeight::BOLD)
                             .child("Добро пожаловать"),
                     )
@@ -1010,7 +1010,7 @@ impl IptiviApp {
         handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> gpui::AnyElement {
         div()
-            .min_h(px(64.0))
+            .min_h(self.u(64.0))
             .px_3()
             .py_2()
             .rounded_xl()
@@ -1040,7 +1040,7 @@ impl IptiviApp {
                     .gap_3()
                     .child(
                         div()
-                            .w(px(110.0))
+                            .w(self.u(110.0))
                             .text_right()
                             .text_base()
                             .font_weight(gpui::FontWeight::BOLD)
@@ -1049,15 +1049,15 @@ impl IptiviApp {
                     )
                     .child(
                         div()
-                            .w(px(84.0))
-                            .h(px(48.0))
-                            .p(px(4.0))
+                            .w(self.u(84.0))
+                            .h(self.u(48.0))
+                            .p(self.u(4.0))
                             .rounded_full()
                             .flex()
                             .items_center()
                             .when(on, |d| d.justify_end())
                             .bg(if on { rgb(0x059669) } else { rgb(0x475569) })
-                            .child(div().w(px(40.0)).h(px(40.0)).rounded_full().bg(rgb(0xF8FAFC))),
+                            .child(div().w(self.u(40.0)).h(self.u(40.0)).rounded_full().bg(rgb(0xF8FAFC))),
                     ),
             )
             .into_any_element()
