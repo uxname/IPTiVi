@@ -1279,8 +1279,11 @@ impl IptiviApp {
                 } else if self.active_view == ActiveView::Home {
                     self.rebuild_home();
                 }
-                self.home_notice = Some(format!("{IMPORT_OK} {}", self.status_msg));
-                self.settings_notice = Some(self.status_msg.clone());
+                // A refresh in the background is silent: nobody asked for it, so no "Готово" banner.
+                if manual || on_phone {
+                    self.home_notice = Some(format!("{IMPORT_OK} {}", self.status_msg));
+                    self.settings_notice = Some(self.status_msg.clone());
+                }
                 if manual {
                     self.add_form_open = false;
                     // The form must not keep the old link: it contains the secret key.
@@ -1291,10 +1294,13 @@ impl IptiviApp {
                 }
             }
             Err(err) => {
-                self.import_manual = false;
+                let manual = std::mem::take(&mut self.import_manual);
                 self.status_msg = format!("Ошибка загрузки (прежний список сохранён): {err}");
-                self.home_notice = Some(self.status_msg.clone());
-                self.settings_notice = Some(self.status_msg.clone());
+                // A failed background refresh is not shown: the old list works and the next try is automatic.
+                if manual || self.active_view == ActiveView::Phone {
+                    self.home_notice = Some(self.status_msg.clone());
+                    self.settings_notice = Some(self.status_msg.clone());
+                }
             }
         }
         true
