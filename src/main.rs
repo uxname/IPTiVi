@@ -199,7 +199,14 @@ fn main() {
             },
             move |window, cx| {
                 let guard = guard_clone.lock().ok().and_then(|mut g| g.take());
-                cx.new(|cx| IptiviApp::new(window, cx, db_clone, guard, init_view))
+                let app = cx.new(|cx| IptiviApp::new(window, cx, db_clone, guard, init_view));
+                // Stop mpv before the window goes away: its render thread crashed on a dead X window.
+                let handle = app.clone();
+                window.on_window_should_close(cx, move |_, cx| {
+                    handle.update(cx, |app, _| app.stop_player());
+                    true
+                });
+                app
             },
         )
         .expect("Failed to open main window");

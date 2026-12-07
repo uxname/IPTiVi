@@ -503,6 +503,12 @@ impl IptiviApp {
         app
     }
 
+    pub fn stop_player(&mut self) {
+        if let Some(m) = &self.mpv {
+            m.stop();
+        }
+    }
+
     fn try_create_x11_surface(window: &Window) -> Option<X11VideoSurface> {
         let handle = HasWindowHandle::window_handle(window).ok()?;
         match handle.as_raw() {
