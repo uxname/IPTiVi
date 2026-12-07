@@ -409,7 +409,7 @@ impl IptiviApp {
             // The phone screen right after a link came: the typical success or failure text.
             app.phone_received = true;
             app.home_notice = Some(if v == "phone-done" {
-                format!("{IMPORT_OK} Импорт завершён (Каналов: 245, Программ EPG: 18734)")
+                format!("{IMPORT_OK} Добавлено каналов: 245. Телепрограмма загружена.")
             } else {
                 "Ошибка загрузки (прежний список сохранён): сервер не ответил за 30 секунд".to_string()
             });
@@ -1176,7 +1176,7 @@ impl IptiviApp {
                     import_sid = sid;
                     let (count, epg_hdr) = idb.import_m3u_atomic(sid, reader)?;
                     auto_epg = epg_hdr;
-                    msg_parts.push(format!("Каналов: {count}"));
+                    msg_parts.push(format!("Добавлено каналов: {count}"));
                 }
 
                 let effective_xml = if !xml_loc.is_empty() {
@@ -1186,11 +1186,11 @@ impl IptiviApp {
                 };
                 if let Some(epg) = effective_xml {
                     let reader = open_location_reader(&epg)?;
-                    let count = idb.import_xmltv_atomic(import_sid, reader)?;
-                    msg_parts.push(format!("Программ EPG: {count}"));
+                    let _programmes = idb.import_xmltv_atomic(import_sid, reader)?;
+                    msg_parts.push("Телепрограмма загружена".to_string());
                 }
 
-                Ok(format!("Импорт завершён ({})", msg_parts.join(", ")))
+                Ok(format!("{}.", msg_parts.join(". ")))
             })();
             release_free_memory();
 
@@ -2113,7 +2113,7 @@ impl IptiviApp {
                                                     svg()
                                                         .data(icons::CLOSE)
                                                         .size(self.u(12.0))
-                                                        .text_color(rgb(0x94A3B8)),
+                                                        .text_color(rgb(0xC0C8D2)),
                                                 ),
                                         )
                                     }),
@@ -2226,7 +2226,7 @@ impl IptiviApp {
                                     .child(
                                         div()
                                             .text_base()
-                                            .text_color(rgb(0x94A3B8))
+                                            .text_color(rgb(0xC0C8D2))
                                             .child(format!("{count}")),
                                     )
                             }),
@@ -2257,7 +2257,7 @@ impl IptiviApp {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(0x94A3B8))
+                            .text_color(rgb(0xC0C8D2))
                             .child("Нажмите ☆ на любом канале, чтобы добавить его сюда."),
                     )
                     .child(self.pill_btn("Открыть группы", true, cx.listener(|this, _, _, cx| {
@@ -2403,30 +2403,38 @@ impl IptiviApp {
                                                                             })
                                                                             .child(ch.name.clone()),
                                                                     )
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap_2()
+                                                                    .child(
+                                                                        div()
+                                                                            .flex_1()
+                                                                            .min_w_0()
+                                                                            .whitespace_nowrap()
+                                                                            .text_ellipsis()
+                                                                            .overflow_hidden()
+                                                                            .text_base()
+                                                                            .text_color(if is_sel {
+                                                                                rgb(0xBAE6FD)
+                                                                            } else {
+                                                                                rgb(CAPTION)
+                                                                            })
+                                                                            .child(subtitle),
+                                                                    )
                                                                     // Quiet mark: this channel keeps recordings to rewind.
                                                                     .when(has_archive, |d| {
                                                                         d.child(
                                                                             div()
                                                                                 .flex_shrink_0()
-                                                                                .text_xs()
+                                                                                .text_sm()
                                                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                                 .text_color(rgb(0x6EE7B7))
                                                                                 .child("Архив"),
                                                                         )
                                                                     }),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .whitespace_nowrap()
-                                                                    .text_ellipsis()
-                                                                    .overflow_hidden()
-                                                                    .text_base()
-                                                                    .text_color(if is_sel {
-                                                                        rgb(0xBAE6FD)
-                                                                    } else {
-                                                                        rgb(CAPTION)
-                                                                    })
-                                                                    .child(subtitle),
                                                             ),
                                                     )
                                                     // Only favourites carry a star; the others get a faint one to click.
@@ -2574,7 +2582,7 @@ impl IptiviApp {
                                 .text_color(rgb(0xF0F6FC))
                                 .child("iptivi — готов к работе"),
                         )
-                        .child(div().text_sm().text_color(rgb(0x94A3B8)).child(info)),
+                        .child(div().text_sm().text_color(rgb(0xC0C8D2)).child(info)),
                 )
             })
             .into_any_element()
@@ -2919,7 +2927,7 @@ impl IptiviApp {
                 .child(
                     div()
                         .text_base()
-                        .text_color(rgb(0x94A3B8))
+                        .text_color(rgb(0xC0C8D2))
                         .child("Выберите канал слева, чтобы посмотреть его телепрограмму."),
                 )
                 .into_any_element();
@@ -3491,7 +3499,7 @@ impl IptiviApp {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(if loading {
                             rgb(0xFBBF24)
-                        } else if self.settings_notice.as_deref().is_some_and(|n| n.starts_with("Готово") || n.starts_with("Импорт") || n.starts_with("Автообновление")) {
+                        } else if self.settings_notice.as_deref().is_some_and(|n| n.starts_with("Готово") || n.starts_with("Добавлено") || n.starts_with("Автообновление")) {
                             rgb(0x86EFAC)
                         } else {
                             rgb(0xFCA5A5)
@@ -4393,7 +4401,7 @@ impl IptiviApp {
                     } else {
                         gpui::FontWeight::MEDIUM
                     })
-                    .text_color(if active { rgb(0xF8FAFC) } else { rgb(0x94A3B8) })
+                    .text_color(if active { rgb(0xF8FAFC) } else { rgb(0xC0C8D2) })
                     .child(SharedString::from(label)),
             )
     }

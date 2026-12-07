@@ -392,7 +392,7 @@ impl IptiviApp {
                                             .flex_1()
                                             .min_w_0()
                                             .text_lg()
-                                            .text_color(if shown { rgb(0xF8FAFC) } else { rgb(0x94A3B8) })
+                                            .text_color(if shown { rgb(0xF8FAFC) } else { rgb(0xC0C8D2) })
                                             .child(gname.clone()),
                                     )
                                     .child(
