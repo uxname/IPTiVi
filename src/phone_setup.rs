@@ -16,7 +16,6 @@ use std::time::{Duration, Instant};
 
 const MAX_REQUEST: usize = 16 * 1024;
 const LIFETIME: Duration = Duration::from_secs(15 * 60);
-const MAX_BAD_REQUESTS: u32 = 30;
 const MAX_NAME: usize = 60;
 
 /// What the phone sent: what to do (`target`: None = add a new list, Some(id) = replace that list),
@@ -34,6 +33,8 @@ pub struct PhoneSetup {
     pub url: String,
     started: Instant,
     stop: Arc<AtomicBool>,
+    /// False once the server thread has ended (time is up, or it was stopped).
+    alive: Arc<AtomicBool>,
     received: Arc<Mutex<Option<Received>>>,
 }
 
@@ -41,8 +42,8 @@ impl PhoneSetup {
     /// `catalogs`: (id, name) of lists that can be replaced. Only names go to the page, never addresses.
     pub fn start(catalogs: Vec<(i64, String)>) -> Result<Self, String> {
         let ip = local_ip().ok_or("Нет подключения к домашней сети")?;
-        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))
-            .map_err(|e| format!("Не удалось открыть порт: {e}"))?;
+        // Only on the chosen home-network card, not on VPN or docker cards.
+        let listener = TcpListener::bind((ip, 0)).map_err(|e| format!("Не удалось открыть порт: {e}"))?;
         listener
             .set_nonblocking(true)
             .map_err(|e| format!("Порт: {e}"))?;
@@ -50,11 +51,20 @@ impl PhoneSetup {
         let token = random_token();
         let url = format!("http://{ip}:{port}/{token}");
         let stop = Arc::new(AtomicBool::new(false));
+        let alive = Arc::new(AtomicBool::new(true));
         let received = Arc::new(Mutex::new(None));
 
-        let (stop2, received2) = (Arc::clone(&stop), Arc::clone(&received));
-        std::thread::spawn(move || serve(listener, &token, &catalogs, &stop2, &received2));
-        Ok(Self { url, started: Instant::now(), stop, received })
+        let (stop2, alive2, received2) = (Arc::clone(&stop), Arc::clone(&alive), Arc::clone(&received));
+        std::thread::spawn(move || {
+            serve(listener, &token, Arc::new(catalogs), &stop2, &received2);
+            alive2.store(false, Ordering::SeqCst);
+        });
+        Ok(Self { url, started: Instant::now(), stop, alive, received })
+    }
+
+    /// The page still answers (the screen shows "time is up" otherwise).
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
     }
 
     /// Whole minutes until the page closes by itself (shown on the screen).
@@ -161,22 +171,36 @@ fn random_token() -> String {
     bytes.iter().map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char).collect()
 }
 
+/// Handles every connection in its own thread (at most `MAX_CONNECTIONS` at once), so one stuck
+/// client cannot keep the others waiting. The secret in the address is long enough (about 49 bits)
+/// that guessing it is hopeless, so no lock-out counter is needed.
 fn serve(
     listener: TcpListener,
     token: &str,
-    catalogs: &[(i64, String)],
+    catalogs: Arc<Vec<(i64, String)>>,
     stop: &AtomicBool,
-    received: &Mutex<Option<Received>>,
+    received: &Arc<Mutex<Option<Received>>>,
 ) {
+    const MAX_CONNECTIONS: usize = 8;
     let started = Instant::now();
-    let mut bad = 0u32;
-    while !stop.load(Ordering::SeqCst) && started.elapsed() < LIFETIME && bad < MAX_BAD_REQUESTS {
+    let done = Arc::new(AtomicBool::new(false));
+    let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    while !stop.load(Ordering::SeqCst) && started.elapsed() < LIFETIME && !done.load(Ordering::SeqCst) {
         match listener.accept() {
-            Ok((stream, peer)) => match handle(stream, peer, token, catalogs, received) {
-                Outcome::Done => break,
-                Outcome::Bad => bad += 1,
-                Outcome::Ignored => {}
-            },
+            Ok((stream, peer)) => {
+                if active.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+                    continue; // dropped: too many at once
+                }
+                active.fetch_add(1, Ordering::SeqCst);
+                let (token, catalogs, received) = (token.to_string(), Arc::clone(&catalogs), Arc::clone(received));
+                let (done, active) = (Arc::clone(&done), Arc::clone(&active));
+                std::thread::spawn(move || {
+                    if matches!(handle(stream, peer, &token, &catalogs, &received), Outcome::Done) {
+                        done.store(true, Ordering::SeqCst);
+                    }
+                    active.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     }
@@ -185,10 +209,8 @@ fn serve(
 enum Outcome {
     /// A valid form was received: setup is finished.
     Done,
-    /// A request with a wrong secret or a broken form (counts against the limit).
-    Bad,
-    /// An empty connection or a normal page view.
-    Ignored,
+    /// Anything else (a page view, a wrong request, an empty connection).
+    Other,
 }
 
 fn handle(
@@ -202,7 +224,7 @@ fn handle(
     let _ = stream.set_nonblocking(false);
     let mut buf = Vec::new();
     let mut chunk = [0u8; 2048];
-    // One deadline for the whole request: a client that sends one byte at a time cannot hold the server.
+    // One deadline for the whole request: a client that sends one byte at a time cannot hold a thread.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -222,18 +244,18 @@ fn handle(
         }
     }
     if buf.is_empty() {
-        return Outcome::Ignored;
+        return Outcome::Other;
     }
     let (reply, outcome) = match respond(&buf, token, catalogs) {
-        Reply::Page(html) => (http(200, &html), Outcome::Ignored),
+        Reply::Page(html) => (http(200, &html), Outcome::Other),
         Reply::Done(r, html) => {
             if let Ok(mut g) = received.lock() {
                 *g = Some(r);
             }
             (http(200, &html), Outcome::Done)
         }
-        Reply::Bad(html) => (http(400, &html), Outcome::Bad),
-        Reply::NotFound => (http(404, "Not found"), Outcome::Bad),
+        Reply::Bad(html) => (http(400, &html), Outcome::Other),
+        Reply::NotFound => (http(404, "Not found"), Outcome::Other),
     };
     let _ = stream.write_all(reply.as_bytes());
     outcome
@@ -343,8 +365,10 @@ fn url_decode(s: &str) -> String {
         match bytes[i] {
             b'+' => out.push(b' '),
             b'%' if i + 2 < bytes.len() => {
+                // from_str_radix would also accept "+1": only real hex digits count.
                 let hex = std::str::from_utf8(&bytes[i + 1..i + 3])
                     .ok()
+                    .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
                     .and_then(|h| u8::from_str_radix(h, 16).ok());
                 match hex {
                     Some(b) => {
@@ -390,9 +414,9 @@ fn form_page(catalogs: &[(i64, String)], error: Option<&str>) -> String {
 }
 
 fn done_page() -> String {
-    "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\">\\
-<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head>\\
-<body style=\"font-family:sans-serif;max-width:560px;margin:24px auto;padding:0 16px;font-size:22px\">\\
+    "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head>\
+<body style=\"font-family:sans-serif;max-width:560px;margin:24px auto;padding:0 16px;font-size:22px\">\
 <h1>Готово</h1><p>Ссылки отправлены. Смотрите на телевизор: каналы загружаются.</p></body></html>"
         .to_string()
 }
@@ -534,7 +558,7 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let got = Arc::new(Mutex::new(None));
         let (s2, g2) = (Arc::clone(&stop), Arc::clone(&got));
-        let t = std::thread::spawn(move || serve(listener, "tok", &[(1, "Дом".to_string())], &s2, &g2));
+        let t = std::thread::spawn(move || serve(listener, "tok", Arc::new(vec![(1, "Дом".to_string())]), &s2, &g2));
 
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
         c.write_all(&post("/tok", "target=1&m3u=http%3A%2F%2Fa.tv%2Fp&xmltv=")).unwrap();
@@ -546,4 +570,14 @@ mod tests {
         let g = g.as_ref().unwrap();
         assert_eq!((g.m3u.as_str(), g.target), ("http://a.tv/p", Some(1)));
     }
+
+    #[test]
+    fn pages_have_no_stray_backslashes_and_decoding_is_strict() {
+        assert!(!done_page().contains('\\'));
+        assert!(!form_page(&[(1, "Дом".to_string())], None).contains('\\'));
+        // "%+1" is not a hex byte (from_str_radix would accept the sign)
+        assert_eq!(url_decode("%+1"), "% 1"); // the percent stays, "+" is a space in a form
+        assert_eq!(url_decode("%2b"), "+");
+    }
 }
+

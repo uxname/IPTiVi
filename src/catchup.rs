@@ -197,12 +197,14 @@ pub fn choose_candidate(probed: &[(String, Option<i64>)], want_ts: i64) -> Optio
     const TOLERANCE: i64 = 90;
     // The CLOSEST start wins: the live stream's first segment is only about a minute behind
     // "now", which would pass for a short rewind if the first acceptable address were taken.
+    // Differences within 4 s count as equal, and then the LATER address wins: the first one is
+    // the standard form that quietly returns live TV on some providers.
     if let Some((i, _)) = probed
         .iter()
         .enumerate()
         .filter_map(|(i, (_, ts))| ts.map(|t| (i, (t - want_ts).abs())))
         .filter(|(_, diff)| *diff <= TOLERANCE)
-        .min_by_key(|(_, diff)| *diff)
+        .min_by_key(|(i, diff)| (*diff / 4, usize::MAX - *i))
     {
         return Some(i);
     }
@@ -374,6 +376,10 @@ mod tests {
         assert_eq!(choose_candidate(&[live], want), None); // no recording at all
         assert_eq!(choose_candidate(&[("a".into(), None), ("b".into(), None)], want), Some(0));
         assert_eq!(choose_candidate(&[], want), None);
+        // equal closeness: the later address (the ?utc= form) is preferred
+        let a = ("a".to_string(), Some(want + 8));
+        let b = ("b".to_string(), Some(want + 10));
+        assert_eq!(choose_candidate(&[a, b], want), Some(1));
     }
 
     #[test]

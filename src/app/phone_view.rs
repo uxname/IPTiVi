@@ -59,12 +59,22 @@ impl IptiviApp {
         self.xmltv_input = r.xmltv;
         self.open_home();
         self.start_import();
+        // A refusal ("already added", "a load is running") must be visible on the screen we are on now.
+        if !self.import_in_progress.load(std::sync::atomic::Ordering::SeqCst) {
+            self.home_notice = self.settings_notice.clone();
+        }
         true
     }
 
     pub(super) fn render_phone_setup(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let step = |n: &'static str, text: &'static str| {
+        // The QR code must never shrink below what a phone camera reads, nor leave the window:
+        // its size follows the window, and the steps next to it wrap their text.
+        let wide = self.last_win_w >= 1600.0;
+        let small = self.last_win_w < 1100.0;
+        let cell = if wide { 12.0 } else if small { 7.0 } else { CELL };
+        let step = move |n: &'static str, text: &'static str| {
             div()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap_4()
@@ -82,13 +92,22 @@ impl IptiviApp {
                         .font_weight(gpui::FontWeight::BOLD)
                         .child(n),
                 )
-                .child(div().text_xl().text_color(rgb(0xE2E8F0)).child(text))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(wide, |d| d.text_2xl())
+                        .when(!wide, |d| d.text_xl())
+                        .text_color(rgb(0xE2E8F0))
+                        .child(text),
+                )
         };
 
         let qr = match (&self.phone_qr, &self.phone_setup) {
             (Some(q), Some(_)) => {
                 let w = q.width;
                 div()
+                    .flex_shrink_0()
                     .p_4()
                     .rounded_xl()
                     .bg(rgb(0xFFFFFF))
@@ -97,8 +116,9 @@ impl IptiviApp {
                     .children((0..w).map(|y| {
                         div().flex().children((0..w).map(move |x| {
                             div()
-                                .w(px(CELL))
-                                .h(px(CELL))
+                                .w(px(cell))
+                                .h(px(cell))
+                                .flex_shrink_0()
                                 .bg(if q.dark[y * w + x] { rgb(0x000000) } else { rgb(0xFFFFFF) })
                         }))
                     }))
@@ -117,30 +137,40 @@ impl IptiviApp {
         };
         let url = self.phone_setup.as_ref().map(|p| p.url.clone()).unwrap_or_default();
         let minutes_left = self.phone_setup.as_ref().map(|p| p.minutes_left()).unwrap_or(0);
+        let alive = self.phone_setup.as_ref().is_some_and(|p| p.is_alive());
 
         let cancel = self.bar_button("Отмена", Box::new(|t| t.close_phone_setup()), cx);
         let bar = self.top_bar("Настройка с телефона", vec![cancel], cx);
         let body = div()
+            .id("phone-scroll")
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .w_full()
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
-            .gap_6()
-            .p_8()
+            .when(!small, |d| d.justify_center())
+            .gap_5()
+            .px_8()
+            .py_6()
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .items_center()
-                    .gap_10()
+                    .justify_center()
+                    .gap_8()
                     .child(qr)
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap_5()
+                            .gap_4()
                             .child(step("1", "Подключите телефон к тому же Wi-Fi, что и телевизор"))
                             .child(step("2", "Наведите камеру телефона на код слева"))
                             .child(step("3", "Вставьте ссылку на список каналов от провайдера и нажмите «Отправить»")),
@@ -148,7 +178,8 @@ impl IptiviApp {
             )
             .child(
                 div()
-                    .text_xl()
+                    .max_w_full()
+                    .text_lg()
                     .text_color(rgb(0xA8B5C7))
                     .child("Здесь можно добавить список или заменить ссылку у уже добавленного"),
             )
@@ -159,14 +190,18 @@ impl IptiviApp {
                         .flex_col()
                         .items_center()
                         .gap_1()
-                        .child(div().text_xl().text_color(rgb(0xA8B5C7)).child("Если камера не читает код, откройте в телефоне этот адрес:"))
-                        .child(div().text_2xl().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(0xE2E8F0)).child(url))
+                        .child(div().text_lg().text_color(rgb(0xA8B5C7)).child("Если камера не читает код, откройте в телефоне этот адрес:"))
+                        .child(div().max_w_full().text_xl().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(0xE2E8F0)).child(url))
                         .child(
                             div()
                                 .pt_2()
                                 .text_lg()
                                 .text_color(rgb(0x94A3B8))
-                                .child(format!("Страница закроется сама через {} мин.", minutes_left)),
+                                .child(if alive {
+                                    format!("Страница закроется сама через {} мин.", minutes_left)
+                                } else {
+                                    "Время вышло. Нажмите «Отмена» и откройте этот экран снова.".to_string()
+                                }),
                         ),
                 )
             })

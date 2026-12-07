@@ -410,6 +410,11 @@ impl IptiviApp {
                     };
                     let archive_ready = app.poll_archive_ready();
                     app.track_archive();
+                    if app.active_view != ActiveView::Phone && app.phone_setup.is_some() {
+                        // Left the screen by any key: the page must stop answering at once.
+                        app.phone_setup = None;
+                        app.phone_qr = None;
+                    }
                     let phone_got = app.poll_phone_setup();
                     let tick_now = Self::now_ts();
                     if app.is_playing_archive && tick_now - app.last_resume_save >= 10 {
@@ -446,7 +451,10 @@ impl IptiviApp {
                     let mut stream_changed = false;
                     if let Some(mpv) = &app.mpv {
                         let snap = mpv.snapshot();
-                        // After a reconnect the stream starts again from a new place: measure again.
+                        // A lost stream starts again from a new place: the old anchor is wrong until measured again.
+                        if snap.reconnecting && !app.last_reconnecting {
+                            app.live_anchor = None;
+                        }
                         if app.last_reconnecting && !snap.reconnecting && !app.is_playing_archive {
                             if let Some(ch) = app.selected_channel() {
                                 app.probe_live_anchor(&ch);
@@ -510,7 +518,7 @@ impl IptiviApp {
         } else if win_w >= 1024.0 {
             390.0
         } else if win_w >= 780.0 {
-            340.0
+            380.0
         } else {
             270.0
         }
@@ -771,6 +779,8 @@ impl IptiviApp {
         self.cancel_archive_search();
         self.selected_channel_id = Some(channel_id);
         self.paused = false;
+        self.pause_started_ts = None;
+        self.paused_at_wall = None;
         self.is_playing_archive = false;
         self.archive_start_ts = None;
         self.archive_ctx = None;
@@ -871,14 +881,17 @@ impl IptiviApp {
         if self.is_playing_archive {
             // The provider's playlist is a moving window: after a long pause open it again at the same moment.
             if elapsed >= 30 {
+                let prog = self.programme_at(&ch, at);
+                self.open_archive(&ch, &prog, at);
                 self.show_hint("Продолжаем с того места, где вы остановились");
-                self.seek_to_wall(&ch, at);
             }
         } else if elapsed >= 15 && (buffered as i64) < elapsed - 2 {
             if has_archive {
                 // The live buffer cannot hold such a pause, the archive can.
+                // Opened directly: `seek_to_wall` would call this moment "live" (the picture stood still).
+                let prog = self.programme_at(&ch, at);
+                self.open_archive(&ch, &prog, at);
                 self.show_hint("Продолжаем с места паузы, из архива");
-                self.seek_to_wall(&ch, at);
             } else {
                 self.show_hint(&format!(
                     "Пауза была долгой: сохранилось только {} с, потом включится прямой эфир (архива у канала нет)",
@@ -1404,17 +1417,17 @@ impl IptiviApp {
                     return;
                 }
                 _ => {
+                    // The arrows, paging and Tab are not text and must not change the channel either.
+                    if matches!(key, "up" | "down" | "pageup" | "pagedown" | "tab") {
+                        cx.notify();
+                        return;
+                    }
                     if let Some(ch) = &event.keystroke.key_char {
                         if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
                             self.edit_focused(|s, c| textedit::insert(s, c, ch));
                             cx.notify();
                             return;
                         }
-                    }
-                    // While typing, the arrows up/down and the paging keys must not change the channel.
-                    if matches!(key, "up" | "down" | "pageup" | "pagedown" | "tab") {
-                        cx.notify();
-                        return;
                     }
                 }
             }
@@ -1659,7 +1672,7 @@ impl Render for IptiviApp {
                     }),
             )
             .when_some(
-                (!matches!(self.active_view, ActiveView::Home | ActiveView::Phone | ActiveView::Settings) && (!self.fullscreen || self.osd_visible)).then(|| {
+                (!matches!(self.active_view, ActiveView::Home | ActiveView::Phone | ActiveView::Settings) && !(self.active_view == ActiveView::EpgGrid && self.epg_is_expanded()) && (!self.fullscreen || self.osd_visible)).then(|| {
                     self.render_bottom_bar(selected_channel, now_prog, next_prog, prog_pct, win_w, cx)
                         .into_any_element()
                 }),
@@ -2100,7 +2113,7 @@ impl IptiviApp {
                     .relative()
                     .flex_1()
                     .pl_3()
-                    .pr(px(70.0))
+                    .pr(px(50.0))
                     .pb_2()
                     .child(
                         uniform_list(
@@ -2787,7 +2800,7 @@ impl IptiviApp {
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .pr(px(70.0))
+                    .pr(px(50.0))
                     .child(
                         uniform_list(
                             "channel-epg-scroll",
@@ -2996,7 +3009,7 @@ impl IptiviApp {
             .bg(rgb(0x0B0E14))
             .px_8()
             .pb_6()
-            .pr(px(84.0))
+            .pr(px(64.0))
             .flex()
             .flex_col()
             .gap_5()
@@ -3441,7 +3454,14 @@ impl IptiviApp {
                             .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).child("Дополнительно"))
                             .child(div().text_base().text_color(rgb(0xB6C2D2)).child("Как показывать видео, обновление списка, группы каналов, главная страница, клавиши")),
                     )
-                    .child(div().text_2xl().text_color(rgb(0x7DD3FC)).child(if self.settings_more_open { "▲" } else { "▼" })),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_lg().text_color(rgb(0xB6C2D2)).child(if self.settings_more_open { "Свернуть" } else { "Развернуть" }))
+                            .child(div().text_2xl().text_color(rgb(0x7DD3FC)).child(if self.settings_more_open { "▲" } else { "▼" })),
+                    ),
             )
             .when(self.settings_more_open, |d| d
             .child(
@@ -3927,7 +3947,7 @@ impl IptiviApp {
                                         let p_end = prog.end_ts + shift;
                                         let p_dur = (p_end - p_start).max(1);
                                         let offset_s = (frac * p_dur as f64) as i64;
-                                        if p_start + offset_s >= Self::now_ts() - 5 {
+                                        if p_start + offset_s >= this.live_picture_wall(Self::now_ts()) - 5 {
                                             this.show_hint("Эта часть ещё не показана: вперёд перематывать нельзя");
                                         } else {
                                             this.start_archive_at(ch, prog, offset_s);

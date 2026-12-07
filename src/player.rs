@@ -287,6 +287,7 @@ impl MpvEngine {
         let mpv = Arc::clone(&self.mpv);
         let reconnect_enabled = Arc::clone(&self.reconnect_enabled);
         let reconnecting_flag = Arc::clone(&self.is_reconnecting);
+        let normal = self.normal_buffers;
         reconnecting_flag.store(false, Ordering::SeqCst);
 
         thread::spawn(move || {
@@ -297,6 +298,8 @@ impl MpvEngine {
             // Disable disk timeshift on fresh live channel tune
             let _ = mpv.set_property("cache-on-disk", "no");
             let _ = mpv.set_property("pause", false);
+            let _ = mpv.set_property("demuxer-max-bytes", normal.0);
+            let _ = mpv.set_property("demuxer-max-back-bytes", normal.1);
             let mut load_failed = mpv.command("loadfile", &[url.as_str(), "replace"]).is_err();
             if load_failed {
                 crate::logger::log_error(&format!("mpv loadfile error for {url}"));
@@ -347,7 +350,14 @@ impl MpvEngine {
     }
 
     /// Plays a catch-up / archive URL immediately (no live reconnect loop).
+    /// Normal live buffers (a pause makes them large; switching away must give the memory back).
+    fn restore_buffers(&self) {
+        let _ = self.mpv.set_property("demuxer-max-bytes", self.normal_buffers.0);
+        let _ = self.mpv.set_property("demuxer-max-back-bytes", self.normal_buffers.1);
+    }
+
     pub fn play_archive(&self, url: &str) {
+        self.restore_buffers();
         self.switch_generation.fetch_add(1, Ordering::SeqCst);
         let _ = self.mpv.set_property("cache-on-disk", "no");
         let _ = self.mpv.set_property("pause", false);

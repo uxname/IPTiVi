@@ -61,6 +61,9 @@ fn fetch_media_playlist(agent: &ureq::Agent, url: &str) -> Option<String> {
         let variant = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#'))?.to_string();
         let full = if variant.starts_with("http") {
             variant
+        } else if variant.starts_with('/') {
+            let origin_end = url.find("://").map(|i| i + 3).and_then(|i| url[i..].find('/').map(|j| i + j))?;
+            format!("{}{}", &url[..origin_end], variant)
         } else {
             format!("{}/{}", url.split('?').next()?.rsplit_once('/')?.0, variant)
         };
@@ -145,7 +148,7 @@ impl IptiviApp {
     }
 
     /// Starts the background search for a working address and, when found, playback (see `poll_archive_ready`).
-    fn open_archive(&mut self, ch: &Channel, prog: &EpgProgram, want: i64) -> bool {
+    pub(super) fn open_archive(&mut self, ch: &Channel, prog: &EpgProgram, want: i64) -> bool {
         let shift = (ch.tvg_shift_hours as i64) * 3600;
         let now = Self::now_ts();
         // A window that starts exactly at the wanted moment and lasts until the end of the
@@ -193,9 +196,9 @@ impl IptiviApp {
                 Some(i) => Ok(probed[i].0.clone()),
                 None => Err("Провайдер не отдаёт запись на это время".to_string()),
             };
-            // A newer request replaces this one.
-            if gen_now.load(AtomicOrdering::SeqCst) == generation {
-                if let Ok(mut g) = slot.lock() {
+            // A newer request replaces this one (compared under the lock, so a cancel cannot slip in between).
+            if let Ok(mut g) = slot.lock() {
+                if gen_now.load(AtomicOrdering::SeqCst) == generation {
                     *g = Some(ArchiveReady { ch_url, prog, start_ts, first_ts, result });
                 }
             }
@@ -350,6 +353,8 @@ impl IptiviApp {
             self.archive_target.map(|t| t.0)
         } else if self.is_playing_archive {
             self.archive_wall_pos()
+        } else if self.paused {
+            self.paused_at_wall.or(Some(self.live_picture_wall(now)))
         } else {
             Some(self.live_picture_wall(now))
         };
@@ -375,7 +380,7 @@ impl IptiviApp {
         if !self.is_playing_archive {
             if let (Some(anchor), Some(m)) = (self.live_anchor, &self.mpv) {
                 let wall = anchor + m.playback_progress().0 as i64;
-                if wall <= now && now - wall <= 150 {
+                if wall <= now && now - wall <= 6 * 3600 {
                     return wall;
                 }
             }
@@ -387,6 +392,14 @@ impl IptiviApp {
     pub(super) fn probe_live_anchor(&mut self, ch: &Channel) {
         self.live_anchor = None;
         let generation = self.live_gen.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+        if let Ok(mut g) = self.live_anchor_slot.lock() {
+            *g = None;
+        }
+        // Only playlists: a raw stream address would be opened a second time (some providers
+        // allow one connection per account).
+        if !ch.url.to_ascii_lowercase().contains(".m3u8") {
+            return;
+        }
         let (gen_now, slot) = (Arc::clone(&self.live_gen), Arc::clone(&self.live_anchor_slot));
         let (url, ch_url) = (ch.url.clone(), ch.url.clone());
         std::thread::spawn(move || {
@@ -398,8 +411,8 @@ impl IptiviApp {
                 .into();
             let anchor = fetch_media_playlist(&agent, &url)
                 .and_then(|t| live_start_ts(&playlist_segment_times(&t)));
-            if let (Some(a), true) = (anchor, gen_now.load(AtomicOrdering::SeqCst) == generation) {
-                if let Ok(mut g) = slot.lock() {
+            if let (Some(a), Ok(mut g)) = (anchor, slot.lock()) {
+                if gen_now.load(AtomicOrdering::SeqCst) == generation {
                     *g = Some((ch_url, a));
                 }
             }

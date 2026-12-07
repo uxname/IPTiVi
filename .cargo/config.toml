@@ -1,0 +1,4 @@
+# A system package libcrypto-awslc made the aws-lc-sys build script link the system library and
+# fail with "undefined symbol EVP_AEAD_CTX_seal". Build the bundled copy instead.
+[env]
+AWS_LC_SYS_USE_SYSTEM = "0"

@@ -700,7 +700,7 @@ impl IptiviApp {
                     .min_h_0()
                     .overflow_y_scroll()
                     .pl_8()
-                    .pr(px(84.0))
+                    .pr(px(64.0))
                     .pb_8()
                     .flex()
                     .flex_col()
@@ -985,7 +985,7 @@ impl IptiviApp {
         if max_y <= 4.0 || view_h <= 0.0 {
             return div().into_any_element();
         }
-        let button_h = 52.0;
+        let button_h = 44.0;
         let track_h = (view_h - 2.0 * button_h - 16.0).max(40.0);
         let thumb_h = (track_h * view_h / (view_h + max_y)).clamp(36.0, track_h);
         let thumb_top = (off_y / max_y).clamp(0.0, 1.0) * (track_h - thumb_h).max(0.0);
@@ -994,7 +994,7 @@ impl IptiviApp {
         let arrow = |label: &'static str, dy: f32, can: bool, cx: &mut Context<Self>| {
             let h = handle.clone();
             div()
-                .w(px(52.0))
+                .w(px(44.0))
                 .h(px(button_h))
                 .flex_shrink_0()
                 .rounded_full()
@@ -1019,7 +1019,7 @@ impl IptiviApp {
         let (h_down, h_move) = (handle.clone(), handle.clone());
         // Track: click anywhere to jump there, press and drag to move (wide for a shaky mouse).
         let track = div()
-            .w(px(40.0))
+            .w(px(28.0))
             .h(px(track_h))
             .flex_shrink_0()
             .flex()
@@ -1059,7 +1059,7 @@ impl IptiviApp {
         div()
             .absolute()
             .top_0()
-            .right(px(8.0))
+            .right(px(4.0))
             .h(px(view_h))
             .block_mouse_except_scroll()
             .flex()

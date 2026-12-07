@@ -92,6 +92,8 @@ impl IptiviApp {
         }
         self.save_resume_now();
         self.cancel_archive_search();
+        self.pause_started_ts = None;
+        self.paused_at_wall = None;
         self.active_catalog = Some(id);
         if let Ok(guard) = self.db.lock() {
             let _ = guard.save_setting("active_catalog", &id.to_string());
