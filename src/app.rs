@@ -4,6 +4,7 @@ mod chrome;
 mod habits;
 mod home_view;
 mod phone_view;
+mod textfield;
 use catalog_view::{HINT, big_btn, choice_btn, settings_card};
 
 /// Height of the player bar: timeline row + one row with the captions and the buttons.
@@ -49,7 +50,7 @@ enum ActiveView {
     Settings,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum FocusedInput {
     None,
     Search,
@@ -79,8 +80,12 @@ pub struct IptiviApp {
     active_view: ActiveView,
     focused_input: FocusedInput,
     input_cursor: usize,
-    /// First visible character of a long text in the focused field (see `fit_to_field`).
-    input_view_start: std::cell::Cell<usize>,
+    /// Other end of the selection in the focused field (the cursor is the moving end).
+    selection_anchor: Option<usize>,
+    /// Horizontal scroll of the focused field in pixels (see `textfield`).
+    input_scroll: std::rc::Rc<std::cell::Cell<f32>>,
+    field_geoms: textfield::Geoms,
+    field_dragging: bool,
     m3u_input: String,
     xmltv_input: String,
     xtream_server: String,
@@ -294,14 +299,17 @@ impl IptiviApp {
             search_query: String::new(),
             active_view: match init_view {
                 Some("epg") => ActiveView::EpgGrid,
-                Some("settings") | Some("settings-all") | Some("settings-groups") | Some("settings-form") => ActiveView::Settings,
+                Some("settings") | Some("settings-all") | Some("settings-groups") | Some("settings-form") | Some("settings-form-long") => ActiveView::Settings,
                 Some("home") => ActiveView::Home,
                 _ if home_cfg.start_on_home => ActiveView::Home,
                 _ => ActiveView::Player,
             },
             focused_input: FocusedInput::None,
             input_cursor: 0,
-            input_view_start: std::cell::Cell::new(0),
+            selection_anchor: None,
+            input_scroll: Default::default(),
+            field_geoms: Default::default(),
+            field_dragging: false,
             m3u_input: String::new(),
             xmltv_input: String::new(),
             xtream_server: String::new(),
@@ -433,6 +441,16 @@ impl IptiviApp {
         if init_view == Some("settings-form") {
             app.add_form_open = true;
             app.settings_scroll.scroll_to_item(1);
+        }
+        if init_view == Some("settings-form-long") {
+            // Invented long address, caret in the middle and a selection: to look at the field.
+            app.add_form_open = true;
+            app.settings_scroll.scroll_to_item(1);
+            app.m3u_input = format!("http://example.test/playlists/{}/playlist.m3u8", "0123456789abcdef".repeat(8));
+            app.catalog_name_input = "Мои каналы".to_string();
+            app.focused_input = FocusedInput::M3uInput;
+            app.input_cursor = 120;
+            app.selection_anchor = Some(100);
         }
         if matches!(init_view, Some("phone-loading" | "home-loading")) {
             // A list is "loading" (nothing is really downloaded): to look at the waiting screen.
@@ -1508,18 +1526,23 @@ impl IptiviApp {
         }
     }
 
-    /// Ставит фокус в поле, курсор — в конец текста.
+    /// Ставит фокус в поле, курсор — в конец текста, выделения нет.
     fn focus_input(&mut self, which: FocusedInput) {
         self.input_cursor = self.field_ref(&which).map_or(0, |s| textedit::end(s));
-        self.input_view_start.set(0);
+        if self.focused_input != which {
+            self.input_scroll.set(0.0);
+        }
+        self.selection_anchor = None;
+        self.field_dragging = false;
         self.focused_input = which;
     }
 
-    /// Применяет правку к сфокусированному полю; `f` получает текст и курсор, возвращает новый курсор.
-    fn edit_focused(&mut self, f: impl FnOnce(&mut String, usize) -> usize) {
+    /// Применяет правку к сфокусированному полю; `f` получает текст, курсор и якорь выделения,
+    /// возвращает новый курсор. После правки выделения нет.
+    fn edit_focused_sel(&mut self, f: impl FnOnce(&mut String, usize, Option<usize>) -> usize) {
         let which = self.focused_input.clone();
-        let cur = self.input_cursor;
-        if let Some(new) = self.field_mut(&which).map(|s| f(s, cur)) {
+        let (cur, anchor) = (self.input_cursor, self.selection_anchor.take());
+        if let Some(new) = self.field_mut(&which).map(|s| f(s, cur, anchor)) {
             self.input_cursor = new;
             if which == FocusedInput::Search {
                 self.rebuild_filtered_cache();
@@ -1527,67 +1550,22 @@ impl IptiviApp {
         }
     }
 
-    /// Показ значения поля: в фокусе — с меткой курсора; пустое поле показывает подсказку.
-    fn field_display(&self, which: &FocusedInput, placeholder: &str, mask: bool) -> String {
-        let value = self.field_ref(which).map(String::as_str).unwrap_or("");
-        let focused = self.focused_input == *which;
-        let shown = if mask { "•".repeat(value.chars().count()) } else { value.to_string() };
-        let text = match (focused, value.is_empty()) {
-            (true, true) => format!("{}{placeholder}", crate::textedit::CARET),
-            (true, false) => textedit::with_caret(&shown, self.input_cursor),
-            (false, true) => placeholder.to_string(),
-            (false, false) => shown,
-        };
-        Self::fit_to_field(&text, ((self.last_win_w / self.ui_k - 760.0) / 11.5).max(20.0) as usize, &self.input_view_start)
+    fn edit_focused(&mut self, f: impl FnOnce(&mut String, usize) -> usize) {
+        self.edit_focused_sel(|s, c, _| f(s, c));
     }
 
-    /// A line longer than the box must not run under the buttons. The visible part keeps its place
-    /// and moves only when the caret comes within a few characters of an edge; "…" marks cut text.
-    /// shortcut: the budget is an estimate from the window width; exact only with text measuring.
-    fn fit_to_field(text: &str, budget: usize, view_start: &std::cell::Cell<usize>) -> String {
-        const MARGIN: usize = 6;
-        let chars: Vec<char> = text.chars().collect();
-        let len = chars.len();
-        if len <= budget {
-            view_start.set(0);
-            return text.to_string();
+    /// Выделенный текст сфокусированного поля (пароль не отдаётся).
+    fn selected_text(&self) -> Option<String> {
+        if self.focused_input == FocusedInput::XtreamPass {
+            return None;
         }
-        let mut start = view_start.get();
-        match chars.iter().position(|&c| c == textedit::CARET) {
-            Some(c) => {
-                if c < start + MARGIN {
-                    start = c.saturating_sub(MARGIN);
-                }
-                if c + MARGIN >= start + budget {
-                    start = (c + MARGIN + 1).saturating_sub(budget);
-                }
-            }
-            None => start = 0,
-        }
-        start = start.min(len - budget);
-        view_start.set(start);
-        let mut end = start + budget;
-        let (cut_left, cut_right) = (start > 0, end < len);
-        if cut_left {
-            start += 1;
-        }
-        if cut_right {
-            end -= 1;
-        }
-        let mut out = String::new();
-        if cut_left {
-            out.push('…');
-        }
-        out.extend(&chars[start..end]);
-        if cut_right {
-            out.push('…');
-        }
-        out
+        let v = self.field_ref(&self.focused_input)?;
+        textedit::selection(v, self.input_cursor, self.selection_anchor).map(|r| textedit::selected(v, r))
     }
 
     fn paste_into_focused(&mut self, raw: &str) {
         let clean = raw.trim_matches(&['\r', '\n'][..]);
-        self.edit_focused(|s, c| textedit::insert(s, c, clean));
+        self.edit_focused_sel(|s, c, a| textedit::insert_sel(s, c, a, clean));
     }
 
     fn clear_focused(&mut self) {
@@ -1614,6 +1592,25 @@ impl IptiviApp {
                 return;
             }
 
+            // Select all / copy / cut
+            if mods.control && key.eq_ignore_ascii_case("a") {
+                let len = self.field_ref(&self.focused_input).map_or(0, |v| textedit::end(v));
+                self.selection_anchor = Some(0);
+                self.input_cursor = len;
+                cx.notify();
+                return;
+            }
+            if mods.control && (key.eq_ignore_ascii_case("c") || key.eq_ignore_ascii_case("x")) {
+                if let Some(t) = self.selected_text() {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(t));
+                    if key.eq_ignore_ascii_case("x") {
+                        self.edit_focused_sel(|s, c, a| textedit::backspace_sel(s, c, a));
+                    }
+                }
+                cx.notify();
+                return;
+            }
+
             // Clear field: Ctrl+U or Ctrl+L
             if mods.control && (key.eq_ignore_ascii_case("u") || key.eq_ignore_ascii_case("l")) {
                 self.clear_focused();
@@ -1631,25 +1628,37 @@ impl IptiviApp {
                     if mods.control {
                         self.clear_focused();
                     } else {
-                        self.edit_focused(textedit::delete_left);
+                        self.edit_focused_sel(textedit::backspace_sel);
                     }
                     cx.notify();
                     return;
                 }
                 "delete" => {
-                    self.edit_focused(textedit::delete_right);
+                    self.edit_focused_sel(textedit::delete_sel);
                     cx.notify();
                     return;
                 }
                 "left" | "right" | "home" | "end" => {
                     let value = self.field_ref(&self.focused_input).cloned().unwrap_or_default();
                     let cur = self.input_cursor;
-                    self.input_cursor = match key {
-                        "left" => textedit::left(&value, cur),
-                        "right" => textedit::right(&value, cur),
-                        "home" => textedit::home(),
+                    let sel = textedit::selection(&value, cur, self.selection_anchor);
+                    let new = match (key, mods.control) {
+                        // A plain arrow with a selection only collapses it, to the edge in that direction.
+                        ("left", false) if sel.is_some() && !mods.shift => sel.map_or(cur, |r| r.0),
+                        ("right", false) if sel.is_some() && !mods.shift => sel.map_or(cur, |r| r.1),
+                        ("left", false) => textedit::left(&value, cur),
+                        ("right", false) => textedit::right(&value, cur),
+                        ("left", true) => textedit::word_left(&value, cur),
+                        ("right", true) => textedit::word_right(&value, cur),
+                        ("home", _) => textedit::home(),
                         _ => textedit::end(&value),
                     };
+                    if mods.shift {
+                        self.selection_anchor.get_or_insert(cur);
+                    } else {
+                        self.selection_anchor = None;
+                    }
+                    self.input_cursor = new;
                     cx.notify();
                     return;
                 }
@@ -1677,7 +1686,7 @@ impl IptiviApp {
                     }
                     if let Some(ch) = &event.keystroke.key_char {
                         if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
-                            self.edit_focused(|s, c| textedit::insert(s, c, ch));
+                            self.edit_focused_sel(|s, c, a| textedit::insert_sel(s, c, a, ch));
                             cx.notify();
                             return;
                         }
@@ -2023,7 +2032,6 @@ impl IptiviApp {
         // Wide enough for the word "Настройки" under its icon (grows with the text).
         let rail_w = self.ui_k * if win_w >= 900.0 { 88.0 } else if win_w >= 780.0 { 78.0 } else { 66.0 };
         let search_focused = self.focused_input == FocusedInput::Search;
-        let search_text = self.field_display(&FocusedInput::Search, "Поиск канала...", false);
         let active_group_label = match &self.group_filter {
             GroupFilter::Group(g) => Some(g.clone()),
             _ => None,
@@ -2198,7 +2206,10 @@ impl IptiviApp {
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
-                                            this.focus_input(FocusedInput::Search);
+                                            // The text itself places the caret; this is for the box around it.
+                                            if this.focused_input != FocusedInput::Search {
+                                                this.focus_input(FocusedInput::Search);
+                                            }
                                             cx.notify();
                                         }),
                                     )
@@ -2209,17 +2220,13 @@ impl IptiviApp {
                                             .text_color(rgb(0x64748B)),
                                     )
                                     .child(
-                                        div()
+                                        self.field_mouse(FocusedInput::Search, cx)
                                             .flex_1()
                                             .min_w_0()
                                             .overflow_hidden()
                                             .text_base()
-                                            .text_color(if self.search_query.is_empty() {
-                                                rgb(0x64748B)
-                                            } else {
-                                                rgb(0xF8FAFC)
-                                            })
-                                            .child(search_text),
+                                            .cursor_text()
+                                            .child(self.text_field(&FocusedInput::Search, "Поиск канала...", rgb(0xF8FAFC), rgb(0x64748B))),
                                     )
                                     .when(!self.search_query.is_empty(), |d| {
                                         d.child(
@@ -2238,6 +2245,7 @@ impl IptiviApp {
                                                         cx.stop_propagation();
                                                         this.search_query.clear();
                                                         this.input_cursor = 0;
+                                                        this.selection_anchor = None;
                                                         this.rebuild_filtered_cache();
                                                         cx.notify();
                                                     }),
@@ -3559,8 +3567,7 @@ impl IptiviApp {
     /// A link field with big "paste" and "clear" buttons; the middle mouse button pastes too.
     fn link_field(&self, label: &'static str, which: FocusedInput, placeholder: &'static str, cx: &mut Context<Self>) -> gpui::AnyElement {
         let focused = self.focused_input == which;
-        let empty = self.field_ref(&which).is_none_or(|v| v.is_empty());
-        let (w1, w2, w3, w4) = (which.clone(), which.clone(), which.clone(), which.clone());
+        let (w3, w4) = (which.clone(), which.clone());
         div()
             .flex()
             .flex_col()
@@ -3573,7 +3580,7 @@ impl IptiviApp {
                     .gap_3()
                     .items_center()
                     .child(
-                        div()
+                        self.field_mouse(which.clone(), cx)
                             .flex_1()
                             .min_w(self.u(280.0))
                             .min_h(self.u(56.0))
@@ -3584,32 +3591,9 @@ impl IptiviApp {
                             .border_2()
                             .border_color(if focused { rgb(0x38BDF8) } else { rgb(0x334155) })
                             .text_lg()
-                            .text_color(if empty { rgb(0xA8B5C7) } else { rgb(0xF8FAFC) })
                             .overflow_hidden()
-                            .whitespace_nowrap()
                             .cursor_text()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.focus_input(w1.clone());
-                                    cx.notify();
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Middle,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.focus_input(w2.clone());
-                                    if let Some(text) = cx
-                                        .read_from_primary()
-                                        .or_else(|| cx.read_from_clipboard())
-                                        .and_then(|item| item.text())
-                                    {
-                                        this.paste_into_focused(&text);
-                                    }
-                                    cx.notify();
-                                }),
-                            )
-                            .child(self.field_display(&which, placeholder, matches!(which, FocusedInput::XtreamPass))),
+                            .child(self.text_field(&which, placeholder, rgb(0xF8FAFC), rgb(0xA8B5C7))),
                     )
                     .child(big_btn(
                         "Вставить",
@@ -4693,23 +4677,6 @@ fn subtitle_fallback(status: &str, group: &str, name: &str) -> String {
 
 #[cfg(test)]
 mod app_tests {
-    #[test]
-    fn long_field_text_keeps_caret_visible_and_stable() {
-        use std::cell::Cell;
-        let c = crate::textedit::CARET;
-        let v = Cell::new(0);
-        let at = |pos: usize| {
-            let mut t: Vec<char> = "abcdefghij".repeat(10).chars().collect();
-            t.insert(pos, c);
-            t.into_iter().collect::<String>()
-        };
-        let end = super::IptiviApp::fit_to_field(&at(100), 30, &v);
-        assert!(end.starts_with('…') && end.ends_with(c) && end.chars().count() <= 30);
-        // caret moves left by 3: the view stays put, the text right of the caret is visible
-        let left = super::IptiviApp::fit_to_field(&at(97), 30, &v);
-        assert!(left.contains(c) && left.ends_with("hij") && left.chars().count() <= 30);
-        assert_eq!(super::IptiviApp::fit_to_field("short", 30, &Cell::new(0)), "short");
-    }
 
     use super::{est_lines, pct_encode, seek_amounts, subtitle_fallback, SeekState};
 

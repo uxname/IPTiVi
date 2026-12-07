@@ -164,6 +164,7 @@ fn main() {
                 "home-loading" => Some("home-loading"),
                 "settings-groups" => Some("settings-groups"),
                 "settings-form" => Some("settings-form"),
+                "settings-form-long" => Some("settings-form-long"),
                 _ => None,
             };
             i += 2;
