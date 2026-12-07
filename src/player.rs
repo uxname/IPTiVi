@@ -285,10 +285,15 @@ impl MpvEngine {
             init.set_option("cache-on-disk", "no")?;
             // The pause buffer lives in our own folder (cleaned at start-up), not in mpv's default place.
             let _ = std::fs::create_dir_all(crate::housekeeping::timeshift_dir());
-            init.set_option(
-                "demuxer-cache-dir",
-                crate::housekeeping::timeshift_dir().to_string_lossy().as_ref(),
-            )?;
+            // Called "demuxer-cache-dir" in new libmpv and "cache-dir" in 0.35 (Debian 12); without
+            // either, mpv uses its own temporary place and the pause buffer still works.
+            let dir = crate::housekeeping::timeshift_dir();
+            let dir = dir.to_string_lossy();
+            if init.set_option("demuxer-cache-dir", dir.as_ref()).is_err()
+                && init.set_option("cache-dir", dir.as_ref()).is_err()
+            {
+                crate::logger::log_warn("libmpv has no cache directory option, default used");
+            }
             init.set_option("demuxer-max-bytes", fwd)?;
             init.set_option("demuxer-max-back-bytes", back)?;
             init.set_option("network-timeout", 10.0)?;
