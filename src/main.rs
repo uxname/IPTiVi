@@ -1,0 +1,164 @@
+mod app;
+mod catchup;
+mod db;
+mod home;
+mod icons;
+mod logger;
+mod logos;
+mod m3u;
+mod models;
+mod phone_setup;
+mod player;
+mod search;
+mod single_instance;
+mod xmltv;
+
+use app::IptiviApp;
+use db::Database;
+use gpui::{App, AppContext as _, Bounds, Size, WindowBounds, WindowOptions, px};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn default_db_path() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("iptivi")
+        .join("iptivi.db")
+}
+
+fn main() {
+    // Contract from /usr/include/mpv/client.h: LC_NUMERIC must be "C".
+    unsafe {
+        let c_locale = c"C";
+        libc::setlocale(libc::LC_NUMERIC, c_locale.as_ptr());
+    }
+
+    // Many threads (mpv, GPU driver, UI) each get a 64 MB glibc arena that keeps freed memory.
+    // Two arenas cut resident memory with no measurable speed loss.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
+
+    // On Debian + KDE (Wayland with XWayland), prefer X11/XWayland unless
+    // IPTIVI_NATIVE_WAYLAND=1 is explicitly set, so libmpv can embed zero-copy via `wid`.
+    if std::env::var_os("IPTIVI_NATIVE_WAYLAND").is_none()
+        && std::env::var_os("DISPLAY").is_some()
+    {
+        unsafe {
+            std::env::remove_var("WAYLAND_DISPLAY");
+        }
+    }
+
+    logger::init();
+
+    let args: Vec<String> = std::env::args().collect();
+    let is_cli_import = args.len() >= 3 && args[1] == "--import";
+
+    let single_guard = if !is_cli_import {
+        match single_instance::acquire_or_activate() {
+            single_instance::AcquireResult::Primary(guard) => guard,
+            single_instance::AcquireResult::AlreadyRunning => {
+                return;
+            }
+        }
+    } else {
+        None
+    };
+
+    let db_path = default_db_path();
+    let db = match Database::open(&db_path) {
+        Ok(db) => db,
+        Err(e) => {
+            // Better a working player that forgets everything than a window that never opens.
+            logger::log_error(&format!("Failed to open SQLite database: {e}"));
+            Database::open_in_memory().expect("Failed to create in-memory database")
+        }
+    };
+
+    // Auto-cleanup EPG entries older than 7 days on startup
+    let now_ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if now_ts > 7 * 86_400 {
+        let _ = db.cleanup_old_epg(now_ts - 7 * 86_400);
+    }
+
+    if is_cli_import {
+        let m3u_loc = &args[2];
+        let mut db = db;
+        let reader = app::open_location_reader(m3u_loc).expect("Failed to open M3U");
+        let sid = db
+            .upsert_source("Playlist", m3u_loc, "", now_ts)
+            .expect("Failed to upsert source");
+        let (ch_count, epg_url) = db
+            .import_m3u_atomic(sid, reader)
+            .expect("Failed to import M3U");
+        println!("Imported channels: {ch_count}");
+        if let Some(epg) = epg_url {
+            println!("Importing EPG from: {epg}");
+            let epg_reader = app::open_location_reader(&epg).expect("Failed to open EPG");
+            let epg_count = db
+                .import_xmltv_atomic(sid, epg_reader)
+                .expect("Failed to import XMLTV");
+            println!("Imported EPG programmes: {epg_count}");
+        }
+        return;
+    }
+
+    let mut win_w = 1280.0f32;
+    let mut win_h = 760.0f32;
+    // Without an explicit --size the window opens maximized (not full screen).
+    let mut size_given = false;
+    let mut init_view: Option<&'static str> = None;
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--size" && i + 1 < args.len() {
+            if let Some((w_str, h_str)) = args[i + 1].split_once('x') {
+                if let (Ok(w), Ok(h)) = (w_str.parse::<f32>(), h_str.parse::<f32>()) {
+                    win_w = w.max(640.0);
+                    win_h = h.max(480.0);
+                    size_given = true;
+                }
+            }
+            i += 2;
+        } else if args[i] == "--view" && i + 1 < args.len() {
+            init_view = match args[i + 1].as_str() {
+                "epg" => Some("epg"),
+                "settings" => Some("settings"),
+                "home" => Some("home"),
+                "phone" => Some("phone"),
+                _ => None,
+            };
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+
+    let db = Arc::new(Mutex::new(db));
+    let guard_holder = Arc::new(Mutex::new(single_guard));
+
+    gpui_platform::application().run(move |cx: &mut App| {
+        let bounds = Bounds::centered(None, Size::new(px(win_w), px(win_h)), cx);
+        let db_clone = Arc::clone(&db);
+        let guard_clone = Arc::clone(&guard_holder);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(if size_given {
+                    WindowBounds::Windowed(bounds)
+                } else {
+                    WindowBounds::Maximized(bounds)
+                }),
+                ..Default::default()
+            },
+            move |window, cx| {
+                let guard = guard_clone.lock().ok().and_then(|mut g| g.take());
+                cx.new(|cx| IptiviApp::new(window, cx, db_clone, guard, init_view))
+            },
+        )
+        .expect("Failed to open main window");
+        cx.activate(true);
+    });
+}

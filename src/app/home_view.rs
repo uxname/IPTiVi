@@ -1,0 +1,1152 @@
+//! Home screen: big tiles in rows (continue, favorites, "usually at this time",
+//! "often watched", "try something new"), viewing statistics and "continue watching".
+//! The statistics rules live in `crate::home` (pure, tested); this file connects them to the UI.
+
+use super::*;
+use crate::home::{self, KEEP_DAYS, MIN_WATCH_SECS};
+use crate::models::ResumeEntry;
+use chrono::Timelike;
+
+const TILE_W: f32 = 300.0;
+const TILE_H: f32 = 200.0;
+const ROW_LEN: usize = 10;
+const FAVORITES_LEN: usize = 14;
+/// Focused tile grows by this much on every side (the lift effect of tvOS).
+const LIFT: f32 = 10.0;
+
+/// What the viewer chose to see on the home screen (all kept on this device).
+#[derive(Clone)]
+pub(super) struct HomeConfig {
+    pub resume: bool,
+    pub favorites: bool,
+    pub typical: bool,
+    pub frequent: bool,
+    pub new: bool,
+    /// Count viewings at all; off means nothing is recorded.
+    pub stats: bool,
+    pub start_on_home: bool,
+    pub start_fullscreen: bool,
+}
+
+impl HomeConfig {
+    pub fn load(db: &Database) -> Self {
+        Self {
+            resume: db.flag("home_resume", true),
+            favorites: db.flag("home_favorites", true),
+            typical: db.flag("home_typical", true),
+            frequent: db.flag("home_frequent", true),
+            new: db.flag("home_new", true),
+            stats: db.flag("stats_enabled", true),
+            start_on_home: db.flag("start_on_home", true),
+            start_fullscreen: db.flag("start_fullscreen", false),
+        }
+    }
+}
+
+pub(super) struct HomeTile {
+    channel_id: i64,
+    /// Small caption on the tile ("You stopped at minute 23", "Just started").
+    note: String,
+    resume: Option<ResumeEntry>,
+    /// Number key that opens this tile (favorites 1-9).
+    digit: Option<usize>,
+}
+
+pub(super) struct HomeRow {
+    title: &'static str,
+    /// Short gray explanation next to the title.
+    hint: &'static str,
+    tiles: Vec<HomeTile>,
+    /// Row has a "Show others" button (the random row).
+    reshuffle: bool,
+}
+
+impl IptiviApp {
+    fn tile(channel_id: i64) -> HomeTile {
+        HomeTile {
+            channel_id,
+            note: String::new(),
+            resume: None,
+            digit: None,
+        }
+    }
+
+    /// Opens the home screen. Whatever is playing keeps playing (sound only): the home screen is
+    /// a dashboard you can visit while watching, and "back to viewing" costs nothing.
+    pub(super) fn open_home(&mut self) {
+        self.home_notice = None;
+        self.save_resume_now();
+        self.active_view = ActiveView::Home;
+        self.refresh_epg_window();
+        self.rebuild_home();
+    }
+
+    /// Leaves the home screen without choosing a tile: back to what was playing,
+    /// or to the last channel when nothing is playing yet (start-up).
+    pub(super) fn leave_home(&mut self) {
+        self.active_view = ActiveView::Player;
+        if self.watch_started.is_none() {
+            if let Some(id) = self.selected_channel_id {
+                self.tune_channel_by_id(id);
+            }
+        }
+    }
+
+    pub(super) fn rebuild_home(&mut self) {
+        let now = Self::now_ts();
+        let hour = Local::now().hour() as i64;
+        let cfg = self.home_cfg.clone();
+        let (log, resumes) = match self.db.lock() {
+            Ok(g) => (
+                if cfg.stats {
+                    g.load_watch_log(now - KEEP_DAYS * 86_400)
+                } else {
+                    Vec::new()
+                },
+                if cfg.resume { g.load_resume(4) } else { Vec::new() },
+            ),
+            Err(_) => (Vec::new(), Vec::new()),
+        };
+        let by_url: HashMap<&str, &Channel> =
+            self.channels.iter().map(|c| (c.url.as_str(), c)).collect();
+        let mut rows: Vec<HomeRow> = Vec::new();
+        let mut shown: HashSet<i64> = HashSet::new();
+
+        if cfg.resume {
+            let mut tiles = Vec::new();
+            if let Some(ch) = self.selected_channel_id.and_then(|id| self.channels.iter().find(|c| c.id == id)) {
+                let mut t = Self::tile(ch.id);
+                t.note = "Вы смотрели в последний раз".to_string();
+                tiles.push(t);
+            }
+            for r in resumes {
+                if let Some(ch) = by_url.get(r.channel_url.as_str()) {
+                    let mut t = Self::tile(ch.id);
+                    t.note = home::resume_sentence(r.pos_secs);
+                    t.resume = Some(r);
+                    tiles.push(t);
+                }
+            }
+            if !tiles.is_empty() {
+                rows.push(HomeRow { title: "Продолжить", hint: "", tiles, reshuffle: false });
+            }
+        }
+
+        if cfg.favorites {
+            let tiles: Vec<HomeTile> = self
+                .channels
+                .iter()
+                .filter(|c| c.is_favorite)
+                .take(FAVORITES_LEN)
+                .enumerate()
+                .map(|(i, c)| {
+                    let mut t = Self::tile(c.id);
+                    t.digit = (i < 9).then_some(i + 1);
+                    shown.insert(c.id);
+                    t
+                })
+                .collect();
+            if !tiles.is_empty() {
+                rows.push(HomeRow { title: "Избранное", hint: "Цифра на клавиатуре сразу открывает канал", tiles, reshuffle: false });
+            }
+        }
+
+        let tiles_for = |urls: Vec<String>, shown: &mut HashSet<i64>| -> Vec<HomeTile> {
+            urls.iter()
+                .filter_map(|u| by_url.get(u.as_str()))
+                .filter(|c| shown.insert(c.id))
+                .map(|c| Self::tile(c.id))
+                .collect()
+        };
+
+        if cfg.typical && cfg.stats {
+            let urls = home::top_urls(&home::typical_scores(&log, now, hour), ROW_LEN);
+            let tiles = tiles_for(urls, &mut shown);
+            if !tiles.is_empty() {
+                rows.push(HomeRow { title: "Обычно в это время вы смотрите", hint: "", tiles, reshuffle: false });
+            }
+        }
+
+        let frequent_urls = home::top_urls(&home::frequent_scores(&log, now), ROW_LEN + 4);
+        if cfg.frequent && cfg.stats {
+            let tiles = tiles_for(frequent_urls.clone(), &mut shown);
+            let tiles: Vec<HomeTile> = tiles.into_iter().take(ROW_LEN).collect();
+            if !tiles.is_empty() {
+                rows.push(HomeRow { title: "Чаще всего вы смотрите", hint: "", tiles, reshuffle: false });
+            }
+        }
+
+        if cfg.new {
+            // Prefer groups the viewer already likes; never hidden groups; explain why each is offered.
+            let liked: HashSet<&str> = frequent_urls
+                .iter()
+                .filter_map(|u| by_url.get(u.as_str()))
+                .map(|c| c.group_title.as_str())
+                .collect();
+            let visible = |c: &&Channel| {
+                !self.hidden_groups.contains(&c.group_title) && !c.is_favorite && !shown.contains(&c.id)
+            };
+            let on_air: Vec<&Channel> = self
+                .channels
+                .iter()
+                .filter(visible)
+                .filter(|c| self.current_and_next(c).0.is_some())
+                .collect();
+            let pool: Vec<&Channel> = if on_air.is_empty() {
+                self.channels.iter().filter(visible).collect()
+            } else {
+                on_air
+            };
+            let mut pool = home::shuffled(pool, self.home_seed);
+            pool.sort_by_key(|c| !liked.contains(c.group_title.as_str()));
+            let tiles: Vec<HomeTile> = pool
+                .into_iter()
+                .take(ROW_LEN)
+                .map(|c| {
+                    let mut t = Self::tile(c.id);
+                    let (cur, _, pct) = self.current_and_next(c);
+                    t.note = match cur {
+                        Some(_) if pct < 15 => "Только что началась".to_string(),
+                        Some(_) => "Идёт сейчас".to_string(),
+                        None => "Попробуйте".to_string(),
+                    };
+                    t
+                })
+                .collect();
+            if !tiles.is_empty() {
+                rows.push(HomeRow { title: "Попробуйте новое", hint: "Каналы, которые вы ещё не смотрели", tiles, reshuffle: true });
+            }
+        }
+
+        self.home_shelves = rows.iter().map(|_| ScrollHandle::new()).collect();
+        self.home_rows = rows;
+        self.home_focus = (0, 0);
+        self.fetch_missing_logos();
+    }
+
+    /// Downloads logos of visible tiles in one background thread (a few at a time, with time limits).
+    fn fetch_missing_logos(&self) {
+        let urls: Vec<String> = self
+            .home_rows
+            .iter()
+            .flat_map(|r| r.tiles.iter())
+            .filter_map(|t| self.channels.iter().find(|c| c.id == t.channel_id))
+            .filter(|c| !c.tvg_logo.is_empty() && self.logo_cache.cached_path(&c.tvg_logo).is_none())
+            .map(|c| c.tvg_logo.clone())
+            .take(24)
+            .collect();
+        if urls.is_empty() {
+            return;
+        }
+        let cache = Arc::clone(&self.logo_cache);
+        let dirty = Arc::clone(&self.logos_dirty);
+        std::thread::spawn(move || {
+            for u in urls {
+                if cache.fetch_and_cache(&u).is_some() {
+                    dirty.store(true, Ordering::SeqCst);
+                }
+            }
+        });
+    }
+
+    fn activate_tile(&mut self, row: usize, col: usize) {
+        let Some(tile) = self.home_rows.get(row).and_then(|r| r.tiles.get(col)) else {
+            return;
+        };
+        let id = tile.channel_id;
+        let resume = tile.resume.clone();
+        self.active_view = ActiveView::Player;
+        if let Some(r) = resume {
+            let ch = self.channels.iter().find(|c| c.id == id).cloned();
+            let prog = ch.as_ref().and_then(|c| {
+                self.db
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.get_epg_for_channel(&c.tvg_id, r.prog_start - 1, r.prog_start + 1).ok())
+                    .and_then(|v| v.into_iter().find(|p| p.start_ts == r.prog_start))
+            });
+            if let (Some(ch), Some(prog)) = (ch, prog) {
+                self.selected_channel_id = Some(ch.id);
+                if self.start_archive_at(&ch, &prog, r.pos_secs) {
+                    return;
+                }
+            }
+        }
+        self.tune_channel_by_id(id);
+    }
+
+    /// Keys on the home screen. Returns true when the key was used.
+    pub(super) fn handle_home_key(&mut self, key: &str) -> bool {
+        let (row, col) = self.home_focus;
+        let rows = self.home_rows.len();
+        match key {
+            "left" | "right" | "up" | "down" if rows > 0 => {
+                let (mut r, mut c) = (row.min(rows - 1), col);
+                match key {
+                    "left" => c = c.saturating_sub(1),
+                    "right" => c += 1,
+                    "up" => r = r.saturating_sub(1),
+                    _ => r = (r + 1).min(rows - 1),
+                }
+                c = c.min(self.home_rows[r].tiles.len().saturating_sub(1));
+                self.home_focus = (r, c);
+                self.home_scroll.scroll_to_item(r);
+                if let Some(h) = self.home_shelves.get(r) {
+                    h.scroll_to_item(c);
+                }
+                true
+            }
+            "c" => {
+                self.cycle_catalog();
+                true
+            }
+            "enter" | "space" => {
+                if rows == 0 {
+                    self.settings_return = ActiveView::Home;
+                    self.active_view = ActiveView::Settings;
+                } else {
+                    self.activate_tile(row, col);
+                }
+                true
+            }
+            "escape" => {
+                self.leave_home();
+                true
+            }
+            d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() && d != "0" => {
+                let n = (d.as_bytes()[0] - b'0') as usize;
+                let hit = self
+                    .home_rows
+                    .iter()
+                    .enumerate()
+                    .find_map(|(r, row)| row.tiles.iter().position(|t| t.digit == Some(n)).map(|c| (r, c)));
+                if let Some((r, c)) = hit {
+                    self.activate_tile(r, c);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Counts a viewing once a channel was watched long enough. Called from the 0.5 s tick.
+    pub(super) fn track_watch(&mut self) {
+        if !self.home_cfg.stats || self.active_view == ActiveView::Home {
+            return;
+        }
+        let now = Self::now_ts();
+        let hour = Local::now().hour() as i64;
+        if let Some((url, start, counted)) = self.watch_started.as_mut() {
+            if !*counted && now - *start >= MIN_WATCH_SECS {
+                *counted = true;
+                if let Ok(g) = self.db.lock() {
+                    let _ = g.log_watch(url, *start, hour);
+                }
+            }
+        }
+    }
+
+    /// Remembers where the viewer is inside an archive programme.
+    pub(super) fn save_resume_now(&mut self) {
+        if !self.home_cfg.stats || !self.is_playing_archive {
+            return;
+        }
+        let (Some((url, prog)), Some(start)) = (self.archive_ctx.clone(), self.archive_start_ts) else {
+            return;
+        };
+        let Some(ch) = self.channels.iter().find(|c| c.url == url) else {
+            return;
+        };
+        let (pos, dur, _) = self.mpv.as_ref().map(|m| m.playback_progress()).unwrap_or((0.0, 0.0, 0.0));
+        let shift = (ch.tvg_shift_hours as i64) * 3600;
+        let rel = start - (prog.start_ts + shift) + pos as i64;
+        let prog_len = prog.end_ts - prog.start_ts;
+        let finished = rel >= prog_len - 60 || (dur > 1.0 && pos >= dur - 60.0);
+        if let Ok(g) = self.db.lock() {
+            if finished {
+                g.delete_resume(&url, prog.start_ts);
+            } else if rel > 60 {
+                let _ = g.save_resume(&ResumeEntry {
+                    channel_url: url,
+                    prog_start: prog.start_ts,
+                    prog_end: prog.end_ts,
+                    title: prog.title.clone(),
+                    pos_secs: rel,
+                    updated_ts: Self::now_ts(),
+                });
+            }
+        }
+    }
+
+    pub(super) fn toggle_flag(&mut self, key: &'static str) {
+        let cfg = &mut self.home_cfg;
+        let slot = match key {
+            "home_resume" => &mut cfg.resume,
+            "home_favorites" => &mut cfg.favorites,
+            "home_typical" => &mut cfg.typical,
+            "home_frequent" => &mut cfg.frequent,
+            "home_new" => &mut cfg.new,
+            "stats_enabled" => &mut cfg.stats,
+            "start_on_home" => &mut cfg.start_on_home,
+            "start_fullscreen" => &mut cfg.start_fullscreen,
+            _ => return,
+        };
+        *slot = !*slot;
+        let value = if *slot { "true" } else { "false" };
+        if let Ok(g) = self.db.lock() {
+            let _ = g.save_setting(key, value);
+        }
+    }
+
+    pub(super) fn clear_statistics(&mut self) {
+        if let Ok(g) = self.db.lock() {
+            let _ = g.clear_watch_log();
+        }
+        self.status_msg = "История просмотров очищена".to_string();
+    }
+
+    fn home_tile_view(
+        &self,
+        row: usize,
+        col: usize,
+        tile: &HomeTile,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let Some(ch) = self.channels.iter().find(|c| c.id == tile.channel_id) else {
+            return div().into_any_element();
+        };
+        let focused = self.home_focus == (row, col);
+        let now = Self::now_ts();
+        let shift = (ch.tvg_shift_hours as i64) * 3600;
+        let (cur, _, _) = self.current_and_next(ch);
+        let has_title = tile.resume.is_some() || cur.is_some();
+        let (title, until, frac) = match (&tile.resume, cur) {
+            (Some(r), _) => (r.title.clone(), String::new(), 0.0f32),
+            (None, Some(p)) => {
+                let (s, e) = (p.start_ts + shift, p.end_ts + shift);
+                let frac = ((now - s) as f32 / (e - s).max(1) as f32).clamp(0.0, 1.0);
+                (p.title.clone(), format!("до {}", Self::format_hhmm(e)), frac)
+            }
+            (None, None) => ("Нет данных о передаче".to_string(), String::new(), 0.0),
+        };
+        let logo_path = if ch.tvg_logo.is_empty() {
+            None
+        } else {
+            self.logo_cache.cached_path(&ch.tvg_logo)
+        };
+        let initials = channel_initials(&ch.name);
+        let badge = channel_badge_color(&ch.name);
+        let name = ch.name.clone();
+        let digit = tile.digit;
+        let note = if tile.note.is_empty() { until } else { tile.note.clone() };
+
+        let inner = div()
+            .absolute()
+            .when(focused, |d| {
+                d.top(px(-LIFT))
+                    .left(px(-LIFT))
+                    .w(px(TILE_W + 2.0 * LIFT))
+                    .h(px(TILE_H + 2.0 * LIFT))
+                    .shadow_lg()
+            })
+            .when(!focused, |d| d.top_0().left_0().w(px(TILE_W)).h(px(TILE_H)))
+            .p_3()
+            .rounded_2xl()
+            .bg(if focused { rgb(0x24456F) } else { rgb(0x161D29) })
+            .border_2()
+            .border_color(if focused { rgb(0x7DD3FC) } else { rgb(0x1F2735) })
+            .flex()
+            .flex_col()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(52.0))
+                            .h(px(52.0))
+                            .flex_shrink_0()
+                            .rounded_lg()
+                            .bg(rgb(badge))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(0xFFFFFF))
+                            .child(if let Some(p) = logo_path {
+                                img(p).w_full().h_full().rounded_lg().into_any_element()
+                            } else {
+                                initials.into_any_element()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xCBD5E1))
+                            .child(name),
+                    )
+                    .when_some(digit, |d, n| {
+                        d.child(
+                            div()
+                                .w(px(32.0))
+                                .h(px(32.0))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(rgb(0x0B0E14))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_base()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(rgb(0xFBBF24))
+                                .child(format!("{n}")),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .h(px(58.0))
+                    .overflow_hidden()
+                    .line_clamp(2)
+                    .when(has_title, |d| {
+                        d.text_xl().font_weight(gpui::FontWeight::BOLD).text_color(rgb(0xF8FAFC))
+                    })
+                    .when(!has_title, |d| d.text_lg().text_color(rgb(0x94A3B8)))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .h(px(22.0))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_base()
+                            .text_color(rgb(0xA8B5C7))
+                            .child(note),
+                    )
+                    .child(
+                        div()
+                            .h(px(5.0))
+                            .w_full()
+                            .rounded_full()
+                            .bg(rgb(0x0B0E14))
+                            .when(frac > 0.0, |d| {
+                                d.child(div().h_full().w(relative(frac)).rounded_full().bg(rgb(0x38BDF8)))
+                            }),
+                    ),
+            )
+            ;
+        div()
+            .id(("home-tile", row * 100 + col))
+            .relative()
+            .flex_shrink_0()
+            .w(px(TILE_W))
+            .h(px(TILE_H))
+            .cursor_pointer()
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered && this.home_focus != (row, col) {
+                    this.home_focus = (row, col);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.activate_tile(row, col);
+                    cx.notify();
+                }),
+            )
+            .child(inner)
+            .into_any_element()
+    }
+
+    pub(super) fn render_home(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let clock = Local::now().format("%H:%M").to_string();
+        let empty = self.channels.is_empty();
+        let header_btn = |label: &'static str, handler: Box<dyn Fn(&mut Self)>, cx: &mut Context<Self>| {
+            div()
+                .px_5()
+                .py_2p5()
+                .rounded_full()
+                .bg(rgb(0x1B2434))
+                .hover(|s| s.bg(rgb(0x273244)))
+                .text_base()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(0xE2E8F0))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        handler(this);
+                        cx.notify();
+                    }),
+                )
+                .child(label)
+        };
+
+        div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .px_8()
+                    .pt_6()
+                    .pb_4()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .items_baseline()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .text_3xl()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .child("Главная"),
+                            )
+                            .child(div().text_2xl().text_color(rgb(0x94A3B8)).child(clock))
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .gap_3()
+                            .when(self.watch_started.is_some(), |d| {
+                                d.child(header_btn(
+                                    "Вернуться к просмотру",
+                                    Box::new(|t| t.leave_home()),
+                                    cx,
+                                ))
+                            })
+                            .when(!empty, |d| d.child(header_btn(
+                                "Все каналы",
+                                Box::new(|t| {
+                                    t.active_view = ActiveView::Player;
+                                    t.sidebar_visible = true;
+                                    if let Some(id) = t.selected_channel_id {
+                                        t.tune_channel_by_id(id);
+                                    }
+                                }),
+                                cx,
+                            )))
+                            .child(header_btn(
+                                "Настройки",
+                                Box::new(|t| {
+                                    t.settings_return = ActiveView::Home;
+                                    t.active_view = ActiveView::Settings;
+                                }),
+                                cx,
+                            )),
+                    ),
+            )
+            .child(self.render_catalog_tabs(cx))
+            .when(
+                self.import_in_progress.load(Ordering::SeqCst) || self.home_notice.is_some(),
+                |d| {
+                    d.child(
+                        div()
+                            .px_8()
+                            .pb_3()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xFBBF24))
+                            .child(if self.import_in_progress.load(Ordering::SeqCst) {
+                                "Загружаем каналы и телепрограмму, это может занять минуту…".to_string()
+                            } else {
+                                self.home_notice.clone().unwrap_or_default()
+                            }),
+                    )
+                },
+            )
+            .child(if empty {
+                self.render_first_run(cx)
+            } else {
+                let max_y = f32::from(self.home_scroll.max_offset().y);
+                let view_h = f32::from(self.home_scroll.bounds().size.height);
+                let can_scroll = max_y > 4.0 && view_h > 0.0;
+                let scroller = div()
+                    .id("home-scroll")
+                    .track_scroll(&self.home_scroll)
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .pl_8()
+                    .pr(px(84.0))
+                    .pb_8()
+                    .flex()
+                    .flex_col()
+                    .gap_6()
+                    .children(self.home_rows.iter().enumerate().map(|(r, row)| {
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_4()
+                                    .child(
+                                        div()
+                                            .text_2xl()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .child(row.title),
+                                    )
+                                    .when(!row.hint.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .text_lg()
+                                                .text_color(rgb(0x94A3B8))
+                                                .child(row.hint),
+                                        )
+                                    })
+                                    .when(row.reshuffle, |d| {
+                                        d.child(
+                                            div()
+                                                .px_5()
+                                                .py_2()
+                                                .rounded_full()
+                                                .bg(rgb(0x1B2434))
+                                                .hover(|s| s.bg(rgb(0x273244)))
+                                                .text_base()
+                                                .text_color(rgb(0xE2E8F0))
+                                                .cursor_pointer()
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.home_seed = this.home_seed.wrapping_add(1);
+                                                        this.rebuild_home();
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                                .child("Показать другие"),
+                                        )
+                                    }),
+                            )
+                            .child(self.render_shelf(r, row, cx))
+                    }));
+                // Scrollable content must look scrollable: a visible bar and a hint while more is below.
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(scroller)
+                    .when(can_scroll, |d| d.child(self.scroll_controls(&self.home_scroll, cx)))
+                    .into_any_element()
+            })
+            .into_any_element()
+    }
+
+    fn render_first_run(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .p_8()
+                    .max_w(px(640.0))
+                    .rounded_2xl()
+                    .bg(rgb(0x111620))
+                    .border_1()
+                    .border_color(rgb(0x1F2735))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        div()
+                            .text_2xl()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child("Добро пожаловать"),
+                    )
+                    .child(
+                        div()
+                            .text_lg()
+                            .text_color(rgb(0x94A3B8))
+                            .child("Чтобы смотреть телевизор, добавьте список каналов: адрес, который дал ваш провайдер."),
+                    )
+                    .child(
+                        div()
+                            .px_6()
+                            .py_3()
+                            .rounded_full()
+                            .bg(rgb(0x2563EB))
+                            .hover(|s| s.bg(rgb(0x3B82F6)))
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(0xFFFFFF))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.settings_return = ActiveView::Home;
+                                    this.active_view = ActiveView::Settings;
+                                    cx.notify();
+                                }),
+                            )
+                            .child("Добавить список каналов"),
+                    )
+                    .child(
+                        div()
+                            .px_6()
+                            .py_3()
+                            .rounded_full()
+                            .bg(rgb(0x059669))
+                            .hover(|s| s.bg(rgb(0x10B981)))
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(rgb(0xFFFFFF))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.open_phone_setup();
+                                    cx.notify();
+                                }),
+                            )
+                            .child("Настроить с телефона"),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn flag_value(&self, key: &str) -> bool {
+        let c = &self.home_cfg;
+        match key {
+            "home_resume" => c.resume,
+            "home_favorites" => c.favorites,
+            "home_typical" => c.typical,
+            "home_frequent" => c.frequent,
+            "home_new" => c.new,
+            "stats_enabled" => c.stats,
+            "start_on_home" => c.start_on_home,
+            "start_fullscreen" => c.start_fullscreen,
+            _ => false,
+        }
+    }
+
+    /// One settings line for a stored on/off option.
+    fn flag_row(&self, key: &'static str, title: &'static str, hint: &'static str, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.switch_row(
+            title,
+            hint,
+            self.flag_value(key),
+            cx.listener(move |this, _, _, cx| {
+                this.toggle_flag(key);
+                cx.notify();
+            }),
+        )
+    }
+
+    /// A title, a short explanation and a real switch (green = on).
+    pub(super) fn switch_row(
+        &self,
+        title: &'static str,
+        hint: &'static str,
+        on: bool,
+        handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> gpui::AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .child(div().text_lg().text_color(rgb(0xE2E8F0)).child(title))
+                    .when(!hint.is_empty(), |d| {
+                        d.child(div().text_base().text_color(rgb(0x94A3B8)).child(hint))
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(px(64.0))
+                            .text_base()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(if on { rgb(0x6EE7B7) } else { rgb(0x94A3B8) })
+                            .child(if on { "Вкл" } else { "Выкл" }),
+                    )
+                    .child(
+                        div()
+                            .w(px(72.0))
+                            .h(px(40.0))
+                            .p(px(4.0))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .when(on, |d| d.justify_end())
+                            .bg(if on { rgb(0x059669) } else { rgb(0x334155) })
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, handler)
+                            .child(div().w(px(32.0)).h(px(32.0)).rounded_full().bg(rgb(0xF8FAFC))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Settings card: what the home screen shows, start-up behaviour, statistics.
+    pub(super) fn render_home_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        div()
+            .p_5()
+            .rounded_xl()
+            .bg(rgb(0x111620))
+            .border_1()
+            .border_color(rgb(0x1F2735))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_base()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Главная страница"),
+            )
+            .child(self.flag_row("start_on_home", "При запуске открывать главную", "Если выключить, сразу включится последний канал", cx))
+            .child(self.flag_row("start_fullscreen", "Запускать на весь экран", "", cx))
+            .child(self.flag_row("home_resume", "Продолжить", "Последний канал и недосмотренные передачи", cx))
+            .child(self.flag_row("home_favorites", "Избранное", "", cx))
+            .child(self.flag_row("home_typical", "Обычно в это время вы смотрите", "", cx))
+            .child(self.flag_row("home_frequent", "Чаще всего вы смотрите", "", cx))
+            .child(self.flag_row("home_new", "Попробуйте новое", "Каналы, которые вы ещё не смотрели", cx))
+            .child(self.flag_row("stats_enabled", "Запоминать, что вы смотрите", "Нужно для рядов выше. Хранится только на этом устройстве", cx))
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(self.pill_btn(
+                        "Настроить список каналов с телефона",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.open_phone_setup();
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.pill_btn(
+                        "Очистить историю просмотров",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.clear_statistics();
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// Scroll controls that work with a mouse that only clicks (wheels are often unreliable):
+    /// big up/down buttons and a bar that can be clicked and dragged. Put it inside a `relative`
+    /// container next to the scrollable element that uses `handle`.
+    pub(super) fn scroll_controls(&self, handle: &ScrollHandle, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let max_y = f32::from(handle.max_offset().y);
+        let off_y = -f32::from(handle.offset().y);
+        let view_h = f32::from(handle.bounds().size.height);
+        if max_y <= 4.0 || view_h <= 0.0 {
+            return div().into_any_element();
+        }
+        let button_h = 52.0;
+        let track_h = (view_h - 2.0 * button_h - 16.0).max(40.0);
+        let thumb_h = (track_h * view_h / (view_h + max_y)).clamp(36.0, track_h);
+        let thumb_top = (off_y / max_y).clamp(0.0, 1.0) * (track_h - thumb_h).max(0.0);
+        let page = (view_h * 0.8).max(200.0);
+
+        let arrow = |label: &'static str, dy: f32, can: bool, cx: &mut Context<Self>| {
+            let h = handle.clone();
+            div()
+                .w(px(52.0))
+                .h(px(button_h))
+                .flex_shrink_0()
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_2xl()
+                .font_weight(gpui::FontWeight::BOLD)
+                .bg(if can { rgb(0x2563EB) } else { rgb(0x1B2434) })
+                .text_color(if can { rgb(0xFFFFFF) } else { rgb(0x475569) })
+                .when(can, |d| d.cursor_pointer().hover(|s| s.bg(rgb(0x3B82F6))))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        scroll_by(&h, dy);
+                        cx.notify();
+                    }),
+                )
+                .child(label)
+        };
+        let (h_down, h_move) = (handle.clone(), handle.clone());
+        // Track: click anywhere to jump there, press and drag to move (wide for a shaky mouse).
+        let track = div()
+            .w(px(40.0))
+            .h(px(track_h))
+            .flex_shrink_0()
+            .flex()
+            .justify_center()
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |_, ev: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    scroll_to_pointer(&h_down, f32::from(ev.position.y), track_h, thumb_h, button_h);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |_, ev: &gpui::MouseMoveEvent, _, cx| {
+                if ev.pressed_button == Some(MouseButton::Left) {
+                    scroll_to_pointer(&h_move, f32::from(ev.position.y), track_h, thumb_h, button_h);
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .relative()
+                    .w(px(14.0))
+                    .h_full()
+                    .rounded_full()
+                    .bg(rgb(0x161D29))
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(thumb_top))
+                            .w_full()
+                            .h(px(thumb_h))
+                            .rounded_full()
+                            .bg(rgb(0x94A3B8)),
+                    ),
+            );
+        div()
+            .absolute()
+            .top_0()
+            .right(px(8.0))
+            .h(px(view_h))
+            .occlude()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .child(arrow("▲", -page, off_y > 4.0, cx))
+            .child(track)
+            .child(arrow("▼", page, off_y < max_y - 4.0, cx))
+            .into_any_element()
+    }
+}
+
+fn scroll_by(h: &ScrollHandle, dy: f32) {
+    let max = f32::from(h.max_offset().y);
+    let target = (-f32::from(h.offset().y) + dy).clamp(0.0, max);
+    h.set_offset(gpui::point(px(0.0), px(-target)));
+}
+
+/// Moves the content so the bar's thumb is centred on the pointer.
+fn scroll_to_pointer(h: &ScrollHandle, pointer_y: f32, track_h: f32, thumb_h: f32, button_h: f32) {
+    let max = f32::from(h.max_offset().y);
+    let top = f32::from(h.bounds().origin.y) + button_h + 8.0;
+    let span = (track_h - thumb_h).max(1.0);
+    let frac = ((pointer_y - top - thumb_h / 2.0) / span).clamp(0.0, 1.0);
+    h.set_offset(gpui::point(px(0.0), px(-frac * max)));
+}
+
+impl IptiviApp {
+    /// One row of tiles that scrolls sideways. The next tile peeks in from the edge and big
+    /// round arrows (clickable) appear on the sides, as on Apple TV.
+    fn render_shelf(&self, r: usize, row: &HomeRow, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(handle) = self.home_shelves.get(r) else {
+            return div().into_any_element();
+        };
+        let max_x = f32::from(handle.max_offset().x);
+        let off_x = -f32::from(handle.offset().x);
+        let page = (f32::from(handle.bounds().size.width) * 0.7).max(TILE_W);
+        let arrow = |label: &'static str, dx: f32, cx: &mut Context<Self>| {
+            let h = handle.clone();
+            div()
+                .absolute()
+                .top(px(TILE_H / 2.0 - 12.0))
+                .when(dx < 0.0, |d| d.left(px(2.0)))
+                .when(dx > 0.0, |d| d.right(px(2.0)))
+                .w(px(56.0))
+                .h(px(56.0))
+                .rounded_full()
+                .bg(rgb(0x2563EB))
+                .hover(|s| s.bg(rgb(0x3B82F6)))
+                .shadow_lg()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_2xl()
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(rgb(0xFFFFFF))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        scroll_x_by(&h, dx);
+                        cx.notify();
+                    }),
+                )
+                .child(label)
+        };
+        div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id(("home-shelf", r))
+                    .track_scroll(handle)
+                    .w_full()
+                    .overflow_x_scroll()
+                    .flex()
+                    .gap_6()
+                    // room for the lifted focused tile and for the arrows' shadows
+                    .px(px(LIFT + 2.0))
+                    .py(px(LIFT + 2.0))
+                    .children(row.tiles.iter().enumerate().map(|(c, tile)| self.home_tile_view(r, c, tile, cx))),
+            )
+            .when(off_x > 4.0, |d| d.child(arrow("◀", -page, cx)))
+            .when(max_x > 4.0 && off_x < max_x - 4.0, |d| d.child(arrow("▶", page, cx)))
+            .into_any_element()
+    }
+}
+
+fn scroll_x_by(h: &ScrollHandle, dx: f32) {
+    let max = f32::from(h.max_offset().x);
+    let target = (-f32::from(h.offset().x) + dx).clamp(0.0, max);
+    h.set_offset(gpui::point(px(-target), h.offset().y));
+}
+

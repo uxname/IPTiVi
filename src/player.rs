@@ -1,0 +1,459 @@
+use libmpv2::Mpv;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
+use std::thread;
+use std::time::Duration;
+use x11rb::connection::Connection;
+use x11rb::protocol::shape::{self, SK, SO};
+use x11rb::protocol::xproto::{
+    ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux,
+    EventMask, WindowClass,
+};
+use x11rb::rust_connection::RustConnection;
+
+/// Manages an X11 child subwindow inside the GPUI parent window so libmpv can
+/// render hardware-decoded video (VA-API/VDPAU) zero-copy via `wid` without
+/// transparent-window flicker or CPU frame copying.
+pub struct X11VideoSurface {
+    conn: RustConnection,
+    child_win: u32,
+    last_bounds: Mutex<Option<(i32, i32, u32, u32, bool, u32)>>,
+}
+
+impl X11VideoSurface {
+    /// Creates an unmapped or mapped X11 child window under `parent_win`.
+    pub fn new(parent_win: u32, x: i16, y: i16, width: u16, height: u16) -> Result<Self, String> {
+        let (conn, screen_num) =
+            RustConnection::connect(None).map_err(|e| format!("X11 connect failed: {e}"))?;
+        let screen = &conn.setup().roots[screen_num];
+        let child_win = conn
+            .generate_id()
+            .map_err(|e| format!("X11 generate_id failed: {e}"))?;
+
+        let aux = CreateWindowAux::new()
+            .background_pixel(screen.black_pixel)
+            .border_pixel(screen.black_pixel)
+            .colormap(screen.default_colormap)
+            .event_mask(EventMask::EXPOSURE | EventMask::STRUCTURE_NOTIFY);
+
+        conn.create_window(
+            screen.root_depth,
+            child_win,
+            parent_win,
+            x,
+            y,
+            width.max(1),
+            height.max(1),
+            0,
+            WindowClass::INPUT_OUTPUT,
+            screen.root_visual,
+            &aux,
+        )
+        .map_err(|e| format!("X11 create_window failed: {e}"))?;
+
+        // Make the video child window click-through using an empty X11 Input Shape
+        // so double-clicks and mouse events pass straight through to GPUI.
+        let _ = conn.change_window_attributes(
+            child_win,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT),
+        );
+        let _ = shape::rectangles(
+            &conn,
+            SO::SET,
+            SK::INPUT,
+            x11rb::protocol::xproto::ClipOrdering::UNSORTED,
+            child_win,
+            0,
+            0,
+            &[],
+        );
+
+        conn.map_window(child_win)
+            .map_err(|e| format!("X11 map_window failed: {e}"))?;
+        conn.flush()
+            .map_err(|e| format!("X11 flush failed: {e}"))?;
+        // Roundtrip sync so the X11 server guarantees `child_win` exists before libmpv opens it.
+        let _ = conn.get_input_focus().map(|c| c.reply());
+
+        Ok(Self {
+            conn,
+            child_win,
+            last_bounds: Mutex::new(None),
+        })
+    }
+
+    pub fn window_id(&self) -> i64 {
+        self.child_win as i64
+    }
+
+    /// `clip_bottom` cuts that many pixels off the bottom of the visible picture, so the
+    /// interface underneath (the control bar in full screen) shows through the video window.
+    pub fn set_bounds(&self, x: i32, y: i32, width: u32, height: u32, visible: bool, clip_bottom: u32) {
+        let next = (x, y, width, height, visible, clip_bottom);
+        if let Ok(mut guard) = self.last_bounds.lock() {
+            if *guard == Some(next) {
+                return;
+            }
+            *guard = Some(next);
+        }
+        if visible && width > 0 && height > 0 {
+            let _ = self.conn.map_window(self.child_win);
+            let aux = ConfigureWindowAux::new()
+                .x(x)
+                .y(y)
+                .width(width)
+                .height(height);
+            let _ = self.conn.configure_window(self.child_win, &aux);
+            let keep = height.saturating_sub(clip_bottom);
+            if clip_bottom > 0 && keep > 0 {
+                let rect = x11rb::protocol::xproto::Rectangle {
+                    x: 0,
+                    y: 0,
+                    width: width.min(u16::MAX as u32) as u16,
+                    height: keep.min(u16::MAX as u32) as u16,
+                };
+                let _ = shape::rectangles(
+                    &self.conn,
+                    SO::SET,
+                    SK::BOUNDING,
+                    x11rb::protocol::xproto::ClipOrdering::UNSORTED,
+                    self.child_win,
+                    0,
+                    0,
+                    &[rect],
+                );
+            } else {
+                // No pixmap = the whole window is visible again.
+                let _ = shape::mask(&self.conn, SO::SET, SK::BOUNDING, self.child_win, 0, 0, x11rb::NONE);
+            }
+        } else {
+            let _ = self.conn.unmap_window(self.child_win);
+        }
+        let _ = self.conn.flush();
+    }
+}
+
+impl Drop for X11VideoSurface {
+    fn drop(&mut self) {
+        let _ = self.conn.destroy_window(self.child_win);
+        let _ = self.conn.flush();
+    }
+}
+
+/// How much RAM the live buffer may use, chosen from the machine's total memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BufferTier {
+    Small,
+    Medium,
+    Large,
+}
+
+impl BufferTier {
+    fn detect() -> Self {
+        let kib = std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|t| {
+                t.lines()
+                    .find(|l| l.starts_with("MemTotal:"))
+                    .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+            })
+            .unwrap_or(0);
+        match kib / 1024 {
+            0 => Self::Medium, // unknown: the safe middle
+            1..=2559 => Self::Small,
+            2560..=6143 => Self::Medium,
+            _ => Self::Large,
+        }
+    }
+
+    /// (forward, backward) demuxer limits. Larger machines keep more: it rides out
+    /// short internet drops and allows rewinding live TV further.
+    fn demuxer_sizes(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Small => ("8MiB", "2MiB"),
+            Self::Medium => ("16MiB", "8MiB"),
+            Self::Large => ("48MiB", "24MiB"),
+        }
+    }
+}
+
+/// Sleeps `secs` in 1-second steps; returns false as soon as a newer channel/engine took over.
+fn sleep_while_current(secs: u64, current: &AtomicU64, generation: u64) -> bool {
+    for _ in 0..secs {
+        thread::sleep(Duration::from_secs(1));
+        if current.load(Ordering::SeqCst) != generation {
+            return false;
+        }
+    }
+    current.load(Ordering::SeqCst) == generation
+}
+
+/// Snapshot of playback state exposed to the UI.
+#[derive(Debug, Clone, Default)]
+pub struct PlaybackState {
+    pub buffering: bool,
+    pub reconnecting: bool,
+}
+
+/// Thin, thread-safe wrapper around `libmpv2::Mpv` implementing:
+/// - `LC_NUMERIC="C"` initialization contract
+/// - Hardware decoding (`hwdec=auto-safe`)
+/// - 150ms channel-switch debounce
+/// - Exponential-backoff reconnect on stream drop
+/// - Pause-activated timeshift ring buffer (avoids continuous disk wear)
+/// - Native `mpv` ASS `osd-overlay` for flicker-free mini-OSD over video
+pub struct MpvEngine {
+    mpv: Arc<Mpv>,
+    switch_generation: Arc<AtomicU64>,
+    reconnect_enabled: Arc<AtomicBool>,
+    is_reconnecting: Arc<AtomicBool>,
+    timeshift_max_mb: u32,
+}
+
+impl MpvEngine {
+    /// Initializes `libmpv`. Sets `LC_NUMERIC="C"` first as required by `mpv/client.h`.
+    pub fn new(wid: Option<i64>, hwdec: &str, timeshift_max_mb: u32) -> Result<Self, String> {
+        // Safety: required by libmpv contract before mpv_create/mpv_initialize.
+        unsafe {
+            let c_locale = c"C";
+            libc::setlocale(libc::LC_NUMERIC, c_locale.as_ptr());
+        }
+
+        let low_mem = hwdec == "no";
+        let hwdec_opt = hwdec.to_string();
+        let (fwd, back) = if low_mem {
+            ("4MiB", "2MiB")
+        } else {
+            BufferTier::detect().demuxer_sizes()
+        };
+        let mpv = Mpv::with_initializer(|init| {
+            init.set_option("hwdec", hwdec_opt.as_str())?;
+            if low_mem {
+                init.set_option("vo", "x11")?;
+            } else {
+                // OpenGL works on almost every X11 machine and needs far less RAM than Vulkan
+                // (measured: ~220 MB less); `x11` is the fallback when GL cannot start.
+                init.set_option("vo", "gpu,x11")?;
+                init.set_option("gpu-api", "opengl")?;
+            }
+            init.set_option("osc", "no")?;
+            init.set_option("osd-level", 0i64)?;
+            init.set_option("input-default-bindings", "no")?;
+            init.set_option("input-vo-keyboard", "no")?;
+            init.set_option("input-cursor", "no")?;
+            init.set_option("input-cursor-passthrough", "yes")?;
+            init.set_option("keep-open", "yes")?;
+            init.set_option("cache", "yes")?;
+            // Live buffer lives in RAM and is sized by the machine; disk cache stays off until Pause.
+            init.set_option("cache-on-disk", "no")?;
+            init.set_option("demuxer-max-bytes", fwd)?;
+            init.set_option("demuxer-max-back-bytes", back)?;
+            init.set_option("network-timeout", 10.0)?;
+            if let Some(w) = wid {
+                init.set_option("wid", w)?;
+            }
+            Ok(())
+        })
+        .map_err(|e| format!("Failed to initialize libmpv: {e}"))?;
+
+        Ok(Self {
+            mpv: Arc::new(mpv),
+            switch_generation: Arc::new(AtomicU64::new(0)),
+            reconnect_enabled: Arc::new(AtomicBool::new(true)),
+            is_reconnecting: Arc::new(AtomicBool::new(false)),
+            timeshift_max_mb,
+        })
+    }
+
+    /// Switches channel with a 150ms debounce so rapid Up/Down zapping cancels
+    /// intermediate stream connections instead of stalling on weak CPUs.
+    pub fn play_debounced(&self, url: String) {
+        let generation = self.switch_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let current_gen = Arc::clone(&self.switch_generation);
+        let mpv = Arc::clone(&self.mpv);
+        let reconnect_enabled = Arc::clone(&self.reconnect_enabled);
+        let reconnecting_flag = Arc::clone(&self.is_reconnecting);
+        reconnecting_flag.store(false, Ordering::SeqCst);
+
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            if current_gen.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            // Disable disk timeshift on fresh live channel tune
+            let _ = mpv.set_property("cache-on-disk", "no");
+            let _ = mpv.set_property("pause", false);
+            let mut load_failed = mpv.command("loadfile", &[url.as_str(), "replace"]).is_err();
+            if load_failed {
+                crate::logger::log_error(&format!("mpv loadfile error for {url}"));
+            }
+
+            // Reconnect monitor with exponential backoff (1s -> 2s -> 4s -> 8s -> 16s).
+            // A stream counts as lost when it ended (EOF) or never opened (mpv went idle).
+            let mut backoff_secs = 1u64;
+            let mut logged_playing = false;
+            loop {
+                if !sleep_while_current(2, &current_gen, generation) {
+                    return;
+                }
+                if !reconnect_enabled.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let eof: bool = mpv.get_property("eof-reached").unwrap_or(false);
+                let core_idle: bool = mpv.get_property("core-idle").unwrap_or(false);
+                let idle_active: bool = mpv.get_property("idle-active").unwrap_or(false);
+                let paused: bool = mpv.get_property("pause").unwrap_or(false);
+                let lost = load_failed || idle_active || (eof && core_idle);
+                if lost && !paused {
+                    reconnecting_flag.store(true, Ordering::SeqCst);
+                    crate::logger::log_warn(&format!(
+                        "Stream lost ({url}), retry in {backoff_secs}s"
+                    ));
+                    if !sleep_while_current(backoff_secs, &current_gen, generation) {
+                        return;
+                    }
+                    load_failed = mpv.command("loadfile", &[url.as_str(), "replace"]).is_err();
+                    backoff_secs = (backoff_secs * 2).min(16);
+                } else if !lost {
+                    reconnecting_flag.store(false, Ordering::SeqCst);
+                    backoff_secs = 1;
+                    if !logged_playing && !core_idle {
+                        logged_playing = true;
+                        let vo: String = mpv.get_property("current-vo").unwrap_or_default();
+                        let hw: String = mpv.get_property("hwdec-current").unwrap_or_default();
+                        let w: i64 = mpv.get_property("video-params/w").unwrap_or(0);
+                        let h: i64 = mpv.get_property("video-params/h").unwrap_or(0);
+                        crate::logger::log_info(&format!(
+                            "Playing: vo={vo} hwdec={hw} {w}x{h}"
+                        ));
+                    }
+                }
+            }
+        });
+    }
+
+    /// Plays a catch-up / archive URL immediately (no live reconnect loop).
+    pub fn play_archive(&self, url: &str) {
+        self.switch_generation.fetch_add(1, Ordering::SeqCst);
+        let _ = self.mpv.set_property("cache-on-disk", "no");
+        let _ = self.mpv.set_property("pause", false);
+        let _ = self.mpv.command("loadfile", &[url, "replace"]);
+    }
+
+    /// Toggles pause; activates bounded timeshift buffering only when paused
+    /// so normal live viewing causes zero disk wear.
+    pub fn toggle_pause_timeshift(&self) -> bool {
+        let paused: bool = self.mpv.get_property("pause").unwrap_or(false);
+        let next_paused = !paused;
+        if next_paused {
+            let max_bytes = format!("{}MiB", self.timeshift_max_mb.max(32));
+            let _ = self.mpv.set_property("demuxer-max-back-bytes", max_bytes.as_str());
+            let _ = self.mpv.set_property("cache-on-disk", "yes");
+        }
+        let _ = self.mpv.set_property("pause", next_paused);
+        next_paused
+    }
+
+    pub fn seek_relative(&self, seconds: i64) {
+        let s = seconds.to_string();
+        let _ = self.mpv.command("seek", &[s.as_str(), "relative"]);
+    }
+
+    /// Seeks to a percentage `[0.0, 100.0]` in archive/timeshift streams.
+    pub fn seek_percent(&self, percent: f64) {
+        let p = format!("{:.2}", percent.clamp(0.0, 100.0));
+        let _ = self.mpv.command("seek", &[p.as_str(), "absolute-percent"]);
+    }
+
+    /// Returns `(time_pos_secs, duration_secs, cache_duration_secs)` from `libmpv`.
+    pub fn playback_progress(&self) -> (f64, f64, f64) {
+        let pos: f64 = self.mpv.get_property("time-pos").unwrap_or(0.0);
+        let dur: f64 = self.mpv.get_property("duration").unwrap_or(0.0);
+        let cache_dur: f64 = self.mpv.get_property("demuxer-cache-duration").unwrap_or(0.0);
+        (pos.max(0.0), dur.max(0.0), cache_dur.max(0.0))
+    }
+
+    pub fn set_volume(&self, vol: i64) {
+        let clamped = vol.clamp(0, 150);
+        let _ = self.mpv.set_property("volume", clamped);
+    }
+
+    pub fn toggle_mute(&self) -> bool {
+        let muted: bool = self.mpv.get_property("mute").unwrap_or(false);
+        let next = !muted;
+        let _ = self.mpv.set_property("mute", next);
+        next
+    }
+
+    /// Stops the picture and the sound (switching catalogs) and ends the reconnect loop.
+    pub fn stop(&self) {
+        self.is_reconnecting.store(false, Ordering::SeqCst);
+        self.shutdown();
+    }
+
+    pub fn timeshift_max_mb(&self) -> u32 {
+        self.timeshift_max_mb
+    }
+
+    /// Stops playback and tells the background threads to let go of libmpv, so dropping the
+    /// engine really frees its memory (used when the decode mode is switched).
+    pub fn shutdown(&self) {
+        self.switch_generation.fetch_add(1, Ordering::SeqCst);
+        let _ = self.mpv.command("stop", &[]);
+    }
+
+    /// Renders a clean, readable ASS mini-OSD overlay directly inside `libmpv`
+    /// with channel name, mode/status badge, and real clock times for now/next shows.
+    pub fn show_mini_osd(
+        &self,
+        channel_name: &str,
+        mode_or_status: &str,
+        now_line: &str,
+        next_line: &str,
+    ) {
+        let next_ass = if next_line.is_empty() {
+            String::new()
+        } else {
+            format!("\\N{{\\fs20\\b0\\c&HCBD5E1&}}{}", escape_ass(next_line))
+        };
+        let status_color = if mode_or_status.contains("Потеря") {
+            "6666FF" // soft red in ASS BGR
+        } else if mode_or_status.contains("Загрузка") || mode_or_status.contains("Пауза") {
+            "4DD3FC" // amber in ASS BGR
+        } else if mode_or_status.contains("Архив") {
+            "99D334" // emerald in ASS BGR
+        } else {
+            "F8BD38" // sky-blue in ASS BGR
+        };
+        let ass = format!(
+            "{{\\an1\\pos(36,684)\\fs32\\b1\\c&HFFFFFF&\\3c&H090D14&\\bord3\\shad1}}{}   \
+             {{\\fs20\\b1\\c&H{status_color}&}}• {}\\N\
+             {{\\fs23\\b0\\c&HF8BD38&}}{}{}",
+            escape_ass(channel_name),
+            escape_ass(mode_or_status),
+            escape_ass(now_line),
+            next_ass,
+        );
+        let _ = self.mpv.command("osd-overlay", &["1", "ass-events", ass.as_str()]);
+    }
+
+    pub fn hide_mini_osd(&self) {
+        let _ = self.mpv.command("osd-overlay", &["1", "none", ""]);
+    }
+
+    pub fn snapshot(&self) -> PlaybackState {
+        PlaybackState {
+            buffering: self.mpv.get_property("paused-for-cache").unwrap_or(false),
+            reconnecting: self.is_reconnecting.load(Ordering::SeqCst),
+        }
+    }
+}
+
+fn escape_ass(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('{', "\\{")
+        .replace('}', "\\}")
+        .replace('\n', " ")
+}
