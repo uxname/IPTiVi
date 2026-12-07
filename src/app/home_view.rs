@@ -1105,7 +1105,16 @@ impl IptiviApp {
     /// Only the snapping (home) controls grow with the interface scale: other screens reserve a
     /// fixed 52 px for them. shortcut: pass the scale explicitly once those screens scale their margin.
     pub(super) fn scroll_controls_snap(&self, handle: &ScrollHandle, snap: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let k = if snap { self.ui_k } else { 1.0 };
+        self.scroll_controls_with(handle, snap, 0.0, cx)
+    }
+
+    /// For lists of equal rows: the arrows move by whole rows (`pitch` px), so no row is cut in half.
+    pub(super) fn scroll_controls_rows(&self, handle: &ScrollHandle, pitch: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.scroll_controls_with(handle, false, pitch, cx)
+    }
+
+    fn scroll_controls_with(&self, handle: &ScrollHandle, snap: bool, pitch: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let k = self.ui_k;
         let max_y = f32::from(handle.max_offset().y);
         let off_y = -f32::from(handle.offset().y);
         let view_h = f32::from(handle.bounds().size.height);
@@ -1139,7 +1148,9 @@ impl IptiviApp {
                     MouseButton::Left,
                     cx.listener(move |_, _, _, cx| {
                         cx.stop_propagation();
-                        if snap {
+                        if pitch > 0.0 {
+                            rows_by(&h, dy, pitch);
+                        } else if snap {
                             snap_by(&h, dy);
                         } else {
                             scroll_by(&h, dy);
@@ -1204,6 +1215,19 @@ impl IptiviApp {
             .child(arrow("▼", page, off_y < max_y - 4.0, cx))
             .into_any_element()
     }
+}
+
+/// Scrolls by whole rows of `pitch` px and lands exactly on a row top.
+fn rows_by(h: &ScrollHandle, dy: f32, pitch: f32) {
+    let max = f32::from(h.max_offset().y);
+    let off = -f32::from(h.offset().y);
+    let rows = (dy.abs() / pitch).floor().max(1.0);
+    let target = if dy > 0.0 {
+        ((off / pitch).floor() + rows) * pitch
+    } else {
+        ((off / pitch).ceil() - rows) * pitch
+    };
+    h.set_offset(gpui::point(px(0.0), px(-target.clamp(0.0, max))));
 }
 
 fn scroll_by(h: &ScrollHandle, dy: f32) {

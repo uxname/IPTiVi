@@ -723,8 +723,10 @@ impl IptiviApp {
                         .position(|p| p.start_ts + shift_secs > now)
                 })
                 .unwrap_or(self.channel_epg.len().saturating_sub(1));
+            // The top of a row sits exactly at the top of the list, so no row is cut in half;
+            // two earlier programmes stay visible above the current one.
             self.epg_scroll_handle
-                .scroll_to_item(target_idx, ScrollStrategy::Center);
+                .scroll_to_item(target_idx.saturating_sub(2), ScrollStrategy::Top);
         } else {
             self.epg_scroll_handle
                 .scroll_to_item(0, ScrollStrategy::Top);
@@ -2701,6 +2703,18 @@ impl IptiviApp {
                         .text_color(rgb(CAPTION))
                         .child(format!("{} мин", ((p_end - p_start) / 60).max(1))),
                 )
+                // The full channel name (the list on the left may cut a long one).
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_base()
+                        .text_color(rgb(CAPTION))
+                        .child(format!("· {}", ch.name)),
+                )
         )
         .child(
             div()
@@ -2981,7 +2995,7 @@ impl IptiviApp {
                     .child(div().flex_1())
                     .when(self.last_win_w >= 1000.0, |d| {
                         d.child(self.strip_btn(
-                            if self.epg_expanded { "Показать видео" } else { "Вся программа" },
+                            if self.epg_expanded { "Показать видео" } else { "Во всё окно" },
                             Some(icons::GUIDE),
                             false,
                             cx.listener(|this, _, _, cx| {
@@ -3182,7 +3196,7 @@ impl IptiviApp {
                                                             .px_2p5()
                                                             .py_0p5()
                                                             .rounded_full()
-                                                            .text_sm()
+                                                            .text_base()
                                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                                             .bg(if is_live {
                                                                 rgb(0x2563EB)
@@ -3196,7 +3210,7 @@ impl IptiviApp {
                                                             } else if has_arch {
                                                                 rgb(0x34D399)
                                                             } else {
-                                                                rgb(0x64748B)
+                                                                rgb(0xA8B3C2)
                                                             })
                                                             .child(if is_live {
                                                                 "В эфире"
@@ -3216,7 +3230,7 @@ impl IptiviApp {
                         .track_scroll(&self.epg_scroll_handle)
                         .size_full(),
                     )
-                    .child(self.scroll_controls(&epg_base, cx))
+                    .child(self.scroll_controls_rows(&epg_base, self.u(if self.epg_tall_rows() { 76.0 } else { 58.0 }).into(), cx))
                     .into_any_element()
             })
             .into_any_element()
@@ -3376,7 +3390,7 @@ impl IptiviApp {
             .bg(rgb(0x0B0E14))
             .pl_8()
             .pb_8()
-            .pr(px(64.0))
+            .pr(self.u(64.0))
             .flex()
             .flex_col()
             .items_center()
