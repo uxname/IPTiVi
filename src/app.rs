@@ -1835,7 +1835,7 @@ impl IptiviApp {
                         }),
                     ))
                     .child(self.rail_tab(
-                        "Избр.",
+                        "Избранное",
                         icons::STAR_FULL,
                         is_fav_tab,
                         cx.listener(|this, _, _, cx| {
@@ -3531,7 +3531,7 @@ impl IptiviApp {
                         div()
                             .flex()
                             .flex_col()
-                            .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).child("Дополнительно"))
+                            .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).child("Ещё настройки"))
                             .child(div().text_base().text_color(rgb(0xB6C2D2)).child("Как показывать видео, обновление списка, группы каналов, главная страница, клавиши")),
                     )
                     .child(
@@ -3593,7 +3593,7 @@ impl IptiviApp {
                                 }),
                             ))
                             .child(self.pill_btn(
-                                "Для слабого компьютера",
+                                "Экономный",
                                 self.hwdec_mode == "no",
                                 cx.listener(|t, _, _, cx| {
                                     t.set_decode_mode("no");
@@ -3736,7 +3736,7 @@ impl IptiviApp {
             )
             )
             ;
-        let close = self.bar_button("Закрыть", Box::new(|t| t.close_settings()), cx);
+        let close = self.bar_button("Назад", Box::new(|t| t.close_settings()), cx);
         let bar = self.top_bar("Настройки", vec![close], cx);
         let controls = self.scroll_controls(&self.settings_scroll, cx);
         div()

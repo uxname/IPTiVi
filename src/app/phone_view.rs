@@ -139,8 +139,8 @@ impl IptiviApp {
         let minutes_left = self.phone_setup.as_ref().map(|p| p.minutes_left()).unwrap_or(0);
         let alive = self.phone_setup.as_ref().is_some_and(|p| p.is_alive());
 
-        let cancel = self.bar_button("Отмена", Box::new(|t| t.close_phone_setup()), cx);
-        let bar = self.top_bar("Настройка с телефона", vec![cancel], cx);
+        let cancel = self.bar_button("Назад", Box::new(|t| t.close_phone_setup()), cx);
+        let bar = self.top_bar("Добавить с телефона", vec![cancel], cx);
         let body = div()
             .id("phone-scroll")
             .flex_1()
@@ -181,7 +181,7 @@ impl IptiviApp {
                     .max_w_full()
                     .text_lg()
                     .text_color(rgb(0xA8B5C7))
-                    .child("Здесь можно добавить список или заменить ссылку у уже добавленного"),
+                    .child("Так можно добавить новый список или обновить старый"),
             )
             .when(!url.is_empty(), |d| {
                 d.child(

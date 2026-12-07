@@ -263,7 +263,7 @@ impl IptiviApp {
                 div()
                     .pt_1()
                     .flex()
-                    .child(self.bar_button("Настроить с телефона", Box::new(|t| t.open_phone_setup()), cx)),
+                    .child(self.bar_button("Добавить с телефона", Box::new(|t| t.open_phone_setup()), cx)),
             )
             .into_any_element()
     }

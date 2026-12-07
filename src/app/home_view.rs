@@ -135,7 +135,7 @@ impl IptiviApp {
             let mut tiles = Vec::new();
             if let Some(ch) = self.selected_channel_id.and_then(|id| self.channels.iter().find(|c| c.id == id)) {
                 let mut t = Self::tile(ch.id);
-                t.note = "Вы смотрели в последний раз".to_string();
+                t.note = "Продолжить".to_string();
                 tiles.push(t);
             }
             for r in resumes {
@@ -536,9 +536,9 @@ impl IptiviApp {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .max_h(px(56.0))
                             .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
+                            .line_clamp(2)
                             .text_lg()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(0xCBD5E1))
@@ -854,7 +854,7 @@ impl IptiviApp {
                                     cx.notify();
                                 }),
                             )
-                            .child("Настроить с телефона"),
+                            .child("Добавить с телефона"),
                     ),
             )
             .into_any_element()
