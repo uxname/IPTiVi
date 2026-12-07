@@ -446,6 +446,18 @@ impl MpvEngine {
         self.shutdown();
     }
 
+    /// Stop and wait (up to ~0.6 s) until mpv has let go of the stream and the picture: closing the
+    /// window right after a plain `stop` used to destroy the X window under a video output still alive.
+    pub fn stop_and_wait(&self) {
+        self.stop();
+        for _ in 0..30 {
+            if self.is_idle() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// True when mpv has nothing loaded (a stream failed to open or was lost).
     pub fn is_idle(&self) -> bool {
         self.mpv.get_property("idle-active").unwrap_or(false)

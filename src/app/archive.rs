@@ -115,6 +115,11 @@ impl IptiviApp {
         let Some(ch) = self.channels.iter().find(|c| c.id == ch_id).cloned() else {
             return;
         };
+        if self.selected_channel_id != Some(ch_id) {
+            if let Some(old) = self.selected_channel_id {
+                self.prev_channel_id = Some(old);
+            }
+        }
         self.selected_channel_id = Some(ch_id);
         self.start_archive_at(&ch, prog, offset_s);
     }
@@ -177,6 +182,11 @@ impl IptiviApp {
         let (gen_now, slot) = (Arc::clone(&self.archive_gen), Arc::clone(&self.archive_ready));
         let (ch_url, prog) = (ch.url.clone(), prog.clone());
         std::thread::spawn(move || {
+            // Quick repeated presses: only the last request is worth asking the provider about.
+            std::thread::sleep(Duration::from_millis(250));
+            if gen_now.load(AtomicOrdering::SeqCst) != generation {
+                return;
+            }
             let agent: ureq::Agent = ureq::Agent::config_builder()
                 .timeout_connect(Some(Duration::from_secs(6)))
                 .timeout_recv_response(Some(Duration::from_secs(8)))
@@ -194,6 +204,9 @@ impl IptiviApp {
             let first_ts = chosen.and_then(|i| probed[i].1);
             let result = match chosen {
                 Some(i) => Ok(probed[i].0.clone()),
+                None if !super::habits::reachable(&ch_url) => {
+                    Err("Нет интернета: проверьте подключение к сети".to_string())
+                }
                 None => Err("Провайдер не отдаёт запись на это время".to_string()),
             };
             // A newer request replaces this one (compared under the lock, so a cancel cannot slip in between).

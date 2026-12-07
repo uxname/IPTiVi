@@ -27,6 +27,13 @@ pub(super) fn net_target(url: &str) -> Option<String> {
     Some(format!("{host}:{}", if scheme == "https" { 443 } else { 80 }))
 }
 
+/// True when the server of this address accepts a connection (a few seconds at most).
+pub(super) fn reachable(url: &str) -> bool {
+    net_target(url)
+        .and_then(|t| t.to_socket_addrs().ok().and_then(|mut a| a.next()))
+        .is_none_or(|addr| TcpStream::connect_timeout(&addr, Duration::from_secs(3)).is_ok())
+}
+
 pub(super) fn new_probe() -> Arc<AtomicU8> {
     Arc::new(AtomicU8::new(PROBE_IDLE))
 }
@@ -49,8 +56,15 @@ impl IptiviApp {
                 m.stop();
             }
             self.selected_channel_id = None;
+            self.prev_channel_id = None;
             self.watch_started = None;
             self.active_catalog = None;
+            self.is_playing_archive = false;
+            self.paused = false;
+            self.pause_started_ts = None;
+            self.paused_at_wall = None;
+            self.archive_ctx = None;
+            self.archive_start_ts = None;
         }
         self.pending_delete = Some((id, Self::now_ts() + UNDO_SECS));
         self.pending_delete_name = name;
@@ -129,7 +143,8 @@ impl IptiviApp {
     /// server answers at all: "no internet" and "this channel is dead" need different words.
     /// Returns true when the answer changed.
     pub(super) fn poll_net(&mut self) -> bool {
-        let trouble = self.last_reconnecting || self.slow_wait();
+        let archive_lost = self.is_playing_archive && self.mpv.as_ref().is_some_and(|m| m.is_idle());
+        let trouble = self.last_reconnecting || self.slow_wait() || archive_lost;
         match self.net_probe.load(Ordering::SeqCst) {
             PROBE_OK | PROBE_FAIL => {
                 let failed = self.net_probe.swap(PROBE_IDLE, Ordering::SeqCst) == PROBE_FAIL;

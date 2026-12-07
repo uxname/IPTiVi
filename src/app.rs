@@ -607,6 +607,9 @@ impl IptiviApp {
 
     pub fn stop_player(&mut self) {
         self.commit_pending_delete();
+        if let Some(m) = &self.mpv {
+            m.stop_and_wait();
+        }
         if self.cursor_hidden {
             if let Some(s) = &self.x11_surface {
                 s.set_cursor_hidden(false);
@@ -4173,7 +4176,7 @@ impl IptiviApp {
                                     }),
                                 ))
                             })
-                            .when((self.last_reconnecting || self.slow_wait()) && !compact, |d| {
+                            .when((self.last_reconnecting || self.slow_wait()) && win_w >= 1100.0, |d| {
                                 d.child(self.chip_btn(
                                     "Другой канал",
                                     true,
@@ -4183,7 +4186,7 @@ impl IptiviApp {
                                     }),
                                 ))
                             })
-                            .when(self.prev_channel_id.is_some() && !compact, |d| {
+                            .when(self.prev_channel_id.is_some() && win_w >= 1100.0, |d| {
                                 d.child(self.chip_btn(
                                     "Прошлый канал",
                                     false,
