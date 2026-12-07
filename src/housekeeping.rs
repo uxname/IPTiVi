@@ -8,15 +8,22 @@ use std::path::{Path, PathBuf};
 /// Where mpv keeps the pause buffer on disk. Our own folder, so that after a crash nothing is
 /// left behind in a place nobody looks at.
 pub fn timeshift_dir() -> PathBuf {
-    dirs::cache_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("iptivi")
-        .join("timeshift")
+    match dirs::cache_dir() {
+        Some(d) => d.join("iptivi").join("timeshift"),
+        // No home folder: a folder of this user only, never one shared and predictable in /tmp.
+        None => std::env::temp_dir()
+            .join(format!("iptivi-{}", unsafe { libc::geteuid() }))
+            .join("timeshift"),
+    }
 }
 
 /// Deletes the files directly inside `dir` (used at start-up: only one copy of the app runs, so
 /// any file there is a leftover of a crash). Returns how many bytes were freed.
 pub fn clean_dir_files(dir: &Path) -> u64 {
+    // A folder that is really a link to somewhere else is never emptied.
+    if std::fs::symlink_metadata(dir).map_or(true, |m| !m.is_dir()) {
+        return 0;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
     };

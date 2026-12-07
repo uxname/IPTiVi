@@ -295,7 +295,7 @@ impl IptiviApp {
     /// Hide the pointer while the picture is alone on the screen; any movement shows the controls
     /// (that makes `osd_visible` true) and the pointer with them.
     pub(super) fn sync_cursor(&mut self) {
-        let want = self.fullscreen && self.active_view == ActiveView::Player && !self.osd_visible;
+        let want = self.fullscreen && self.window_active && self.active_view == ActiveView::Player && !self.osd_visible;
         if want != self.cursor_hidden {
             if let Some(s) = &self.x11_surface {
                 s.set_cursor_hidden(want);

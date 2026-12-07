@@ -194,6 +194,8 @@ pub struct IptiviApp {
     /// The first-run hint was shown and closed.
     intro_seen: bool,
     cursor_hidden: bool,
+    /// The window is in front (the pointer may be hidden only then).
+    window_active: bool,
     /// The provider's server did not answer the last check: no internet.
     offline: bool,
     net_probe: Arc<AtomicU8>,
@@ -399,6 +401,7 @@ impl IptiviApp {
             pending_delete_name: String::new(),
             intro_seen,
             cursor_hidden: false,
+            window_active: true,
             offline: false,
             net_probe: habits::new_probe(),
             last_net_check: std::time::Instant::now() - Duration::from_secs(60),
@@ -1585,7 +1588,11 @@ impl IptiviApp {
     }
 
     fn paste_into_focused(&mut self, raw: &str) {
-        let clean = raw.trim_matches(&['\r', '\n'][..]);
+        // The fields hold one short line (a name or an address): the first line, no control
+        // characters, at most 8 KiB. A huge clipboard (any program can fill it) must not freeze the window.
+        let first = raw.lines().next().unwrap_or("");
+        let clean: String = first.chars().filter(|c| !c.is_control()).take(8192).collect();
+        let clean = clean.as_str();
         self.edit_focused_sel(|s, c, a| textedit::insert_sel(s, c, a, clean));
     }
 
@@ -1926,6 +1933,8 @@ impl Render for IptiviApp {
         self.ui_k = Self::ui_scale(self.last_win_h);
         window.set_rem_size(px(16.0 * self.ui_k));
         self.fullscreen = window.is_fullscreen();
+        self.window_active = window.is_window_active();
+        self.sync_cursor();
         self.sync_video_bounds(window);
 
         let selected_id = self.selected_channel_id;

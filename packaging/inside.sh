@@ -12,7 +12,8 @@ T=/tools
 LD=linuxdeploy-1-alpha-20251107-1-x86_64.AppImage
 AT=appimagetool-1.9.1-x86_64.AppImage
 get() { # file url
-  [ -f "$T/$1" ] || { wget -q -O "$T/$1" "$2" && chmod +x "$T/$1"; }
+  # Downloaded under a temporary name: an interrupted download never leaves a broken tool behind.
+  [ -f "$T/$1" ] || { wget -q -O "$T/$1.part" "$2" && chmod +x "$T/$1.part" && mv "$T/$1.part" "$T/$1"; }
   if grep -q " $1\$" "$T/SHA256SUMS"; then
     (cd $T && grep " $1\$" SHA256SUMS | sha256sum -c -) || { echo "CHECKSUM MISMATCH: $1" >&2; exit 1; }
   else
@@ -42,7 +43,8 @@ rm -f $A/AppRun
 cat > $A/AppRun <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
-export LD_LIBRARY_PATH="$HERE/usr/lib:${LD_LIBRARY_PATH:-}"
+# No trailing colon: an empty element would make the loader search the current directory.
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec "$HERE/usr/bin/iptivi" "$@"
 EOF
 chmod +x $A/AppRun
@@ -56,7 +58,11 @@ for f in $A/usr/bin/iptivi $A/usr/lib/*.so*; do LD_LIBRARY_PATH=$A/usr/lib ldd "
 echo "== missing:"; LD_LIBRARY_PATH=$A/usr/lib ldd $A/usr/bin/iptivi | grep "not found" || echo none
 
 mkdir -p /out
-rm -f /out/*.AppImage
+# The last working release is kept (one generation) in /out/previous until the new one exists.
+mkdir -p /out/previous; rm -f /out/previous/*
+mv /out/*.AppImage /out/*.sha256 /out/previous/ 2>/dev/null || true
 OUT=/out/iptivi-$VER-${GIT_HASH:-nogit}-x86_64.AppImage
 $T/$AT $A $OUT
-ls -l /cache/target/release/iptivi $OUT
+# Checksum next to the file: `sha256sum -c iptivi-*.sha256` proves a copy is intact.
+(cd /out && sha256sum "$(basename $OUT)" > "$(basename $OUT).sha256")
+ls -l /cache/target/release/iptivi $OUT $OUT.sha256
