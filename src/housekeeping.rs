@@ -1,0 +1,94 @@
+//! Keeping the disk tidy over years: leftovers of crashed runs and a database file that never shrinks.
+//!
+//! Everything else the app writes is bounded by design: the log (4 files of 2 MB), the logo cache
+//! (50 MB, oldest files go first), viewing statistics (90 days), the guide (replaced on every load).
+
+use std::path::{Path, PathBuf};
+
+/// Where mpv keeps the pause buffer on disk. Our own folder, so that after a crash nothing is
+/// left behind in a place nobody looks at.
+pub fn timeshift_dir() -> PathBuf {
+    dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("iptivi")
+        .join("timeshift")
+}
+
+/// Deletes the files directly inside `dir` (used at start-up: only one copy of the app runs, so
+/// any file there is a leftover of a crash). Returns how many bytes were freed.
+pub fn clean_dir_files(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut freed = 0;
+    for e in entries.flatten() {
+        let Ok(meta) = e.metadata() else { continue };
+        if meta.is_file() && std::fs::remove_file(e.path()).is_ok() {
+            freed += meta.len();
+        }
+    }
+    freed
+}
+
+/// A guide import that was interrupted leaves `<db>.staging` (as large as the guide).
+pub fn remove_stale_staging(db_path: &Path) -> u64 {
+    let mut name = db_path.as_os_str().to_owned();
+    name.push(".staging");
+    let p = PathBuf::from(name);
+    let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+    if std::fs::remove_file(&p).is_ok() {
+        size
+    } else {
+        0
+    }
+}
+
+/// Worth rewriting the database file: more than half of it is free pages AND that is a lot of disk.
+pub fn needs_compaction(page_count: i64, free_pages: i64, page_size: i64) -> bool {
+    const MIN_WASTE_BYTES: i64 = 200 * 1024 * 1024;
+    page_count > 0 && free_pages * 2 > page_count && free_pages.saturating_mul(page_size) > MIN_WASTE_BYTES
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("iptivi-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn clean_dir_removes_files_and_reports_size() {
+        let d = temp_dir("clean");
+        std::fs::write(d.join("a"), vec![0u8; 1000]).unwrap();
+        std::fs::write(d.join("b"), vec![0u8; 24]).unwrap();
+        std::fs::create_dir(d.join("sub")).unwrap();
+        assert_eq!(clean_dir_files(&d), 1024);
+        assert!(d.join("sub").is_dir(), "folders are left alone");
+        assert!(!d.join("a").exists());
+        assert_eq!(clean_dir_files(&d.join("missing")), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn stale_staging_is_removed_next_to_the_database() {
+        let d = temp_dir("staging");
+        let db = d.join("iptivi.db");
+        std::fs::write(d.join("iptivi.db.staging"), vec![0u8; 500]).unwrap();
+        assert_eq!(remove_stale_staging(&db), 500);
+        assert_eq!(remove_stale_staging(&db), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn compaction_needs_both_a_big_share_and_big_size() {
+        let mb = 1024 * 1024 / 4096; // pages per megabyte
+        assert!(!needs_compaction(1000 * mb, 100 * mb, 4096)); // 10 % free
+        assert!(!needs_compaction(300 * mb, 160 * mb, 4096)); // more than half, but only 160 MB
+        assert!(needs_compaction(600 * mb, 400 * mb, 4096));
+        assert!(!needs_compaction(0, 0, 4096));
+    }
+}

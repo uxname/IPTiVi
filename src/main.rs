@@ -2,6 +2,7 @@ mod app;
 mod catchup;
 mod db;
 mod home;
+mod housekeeping;
 mod icons;
 mod logger;
 mod logos;
@@ -76,6 +77,31 @@ fn main() {
             Database::open_in_memory().expect("Failed to create in-memory database")
         }
     };
+
+    // Leftovers of a crashed run (only one copy of the app runs, so anything here is stale):
+    // the pause buffer on disk and an unfinished guide import.
+    if !is_cli_import {
+        let freed = housekeeping::clean_dir_files(&housekeeping::timeshift_dir())
+            + housekeeping::remove_stale_staging(&db_path);
+        if freed > 0 {
+            logger::log_info(&format!("Removed {} MB of leftovers of an earlier crash", freed / (1024 * 1024)));
+        }
+        // A database file that is mostly free space is rewritten in the background (rare).
+        let compact_path = db_path.clone();
+        std::thread::spawn(move || {
+            if let Ok(db) = Database::open(&compact_path) {
+                match db.compact_if_wasteful() {
+                    Ok(Some((before, after))) => logger::log_info(&format!(
+                        "Database compacted: {} MB -> {} MB",
+                        before / (1024 * 1024),
+                        after / (1024 * 1024)
+                    )),
+                    Ok(None) => {}
+                    Err(e) => logger::log_warn(&e),
+                }
+            }
+        });
+    }
 
     // Auto-cleanup EPG entries older than 7 days on startup
     let now_ts = SystemTime::now()

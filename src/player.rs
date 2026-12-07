@@ -259,6 +259,12 @@ impl MpvEngine {
             init.set_option("cache", "yes")?;
             // Live buffer lives in RAM and is sized by the machine; disk cache stays off until Pause.
             init.set_option("cache-on-disk", "no")?;
+            // The pause buffer lives in our own folder (cleaned at start-up), not in mpv's default place.
+            let _ = std::fs::create_dir_all(crate::housekeeping::timeshift_dir());
+            init.set_option(
+                "demuxer-cache-dir",
+                crate::housekeeping::timeshift_dir().to_string_lossy().as_ref(),
+            )?;
             init.set_option("demuxer-max-bytes", fwd)?;
             init.set_option("demuxer-max-back-bytes", back)?;
             init.set_option("network-timeout", 10.0)?;

@@ -873,6 +873,23 @@ impl Database {
             .ok()
     }
 
+    /// Rewrites the file when most of it is free pages (after a catalog was deleted or the guide
+    /// shrank): SQLite never gives that space back by itself. Returns (size before, size after).
+    pub fn compact_if_wasteful(&self) -> Result<Option<(i64, i64)>, String> {
+        let q = |sql: &str| -> Result<i64, String> {
+            self.conn.query_row(sql, [], |r| r.get(0)).map_err(|e| format!("{sql}: {e}"))
+        };
+        let (pages, free, size) = (q("PRAGMA page_count")?, q("PRAGMA freelist_count")?, q("PRAGMA page_size")?);
+        if !crate::housekeeping::needs_compaction(pages, free, size) {
+            return Ok(None);
+        }
+        self.conn
+            .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(|e| format!("Compact failed: {e}"))?;
+        let after = q("PRAGMA page_count")?;
+        Ok(Some((pages * size, after * size)))
+    }
+
     pub fn save_setting(&self, key: &str, value: &str) -> Result<(), String> {
         self.conn
             .execute(
