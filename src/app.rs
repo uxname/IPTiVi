@@ -4491,7 +4491,7 @@ fn subtitle_fallback(status: &str, group: &str, name: &str) -> String {
 
 #[cfg(test)]
 mod app_tests {
-    use super::{pct_encode, seek_amounts, subtitle_fallback, SeekState};
+    use super::{est_lines, pct_encode, seek_amounts, subtitle_fallback, SeekState};
 
     #[test]
     fn rewind_buttons_follow_the_rules() {
@@ -4536,11 +4536,11 @@ mod app_tests {
 
     #[test]
     fn line_estimate_grows_with_text() {
-        assert_eq!(est_lines(0, 9.0, 400.0), 0);
-        assert_eq!(est_lines(10, 9.0, 400.0), 1);
-        // 400 px / 9 px * 0.9 = 40 letters a line.
-        assert_eq!(est_lines(41, 9.0, 400.0), 2);
-        assert_eq!(est_lines(200, 9.0, 400.0), 5);
+        assert_eq!(est_lines(0, 10.0, 1000.0), 0);
+        // 1000 px / 10 px * 0.9 = about 90 letters a line.
+        assert_eq!(est_lines(80, 10.0, 1000.0), 1);
+        assert_eq!(est_lines(100, 10.0, 1000.0), 2);
+        assert_eq!(est_lines(400, 10.0, 1000.0), 5);
     }
 
     #[test]
