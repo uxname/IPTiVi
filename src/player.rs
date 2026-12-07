@@ -427,6 +427,14 @@ impl MpvEngine {
         self.mpv.get_property("idle-active").unwrap_or(false)
     }
 
+    /// The part of the stream the player can seek in right now: (start, end) in stream seconds.
+    /// This is what limits "back"/"forward" without an archive (mpv gives it as JSON text).
+    pub fn seekable_range(&self) -> Option<(f64, f64)> {
+        let json: String = self.mpv.get_property("demuxer-cache-state").ok()?;
+        let pos: f64 = self.mpv.get_property("time-pos").unwrap_or(0.0);
+        parse_seekable(&json, pos)
+    }
+
     pub fn timeshift_max_mb(&self) -> u32 {
         self.timeshift_max_mb
     }
@@ -508,3 +516,36 @@ fn escape_ass(s: &str) -> String {
         .replace('}', "\\}")
         .replace('\n', " ")
 }
+
+/// The seekable range that contains `pos` (else the first one), from mpv's `demuxer-cache-state`.
+fn parse_seekable(json: &str, pos: f64) -> Option<(f64, f64)> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let ranges: Vec<(f64, f64)> = v
+        .get("seekable-ranges")?
+        .as_array()?
+        .iter()
+        .filter_map(|r| Some((r.get("start")?.as_f64()?, r.get("end")?.as_f64()?)))
+        .collect();
+    ranges
+        .iter()
+        .copied()
+        .find(|(s, e)| *s <= pos + 0.5 && pos <= *e + 0.5)
+        .or_else(|| ranges.first().copied())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_seekable;
+
+    #[test]
+    fn reads_the_range_around_the_position() {
+        let j = r#"{"cache-end":109.9,"seekable-ranges":[{"start":0.02,"end":109.97}]}"#;
+        assert_eq!(parse_seekable(j, 59.5), Some((0.02, 109.97)));
+        let two = r#"{"seekable-ranges":[{"start":0,"end":10},{"start":50,"end":90}]}"#;
+        assert_eq!(parse_seekable(two, 60.0), Some((50.0, 90.0)));
+        assert_eq!(parse_seekable(two, 30.0), Some((0.0, 10.0))); // none contains it: the first
+        assert_eq!(parse_seekable(r#"{"seekable-ranges":[]}"#, 1.0), None);
+        assert_eq!(parse_seekable("not json", 1.0), None);
+    }
+}
+

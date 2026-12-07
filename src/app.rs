@@ -902,6 +902,51 @@ impl IptiviApp {
         }
     }
 
+    /// How many seconds "back"/"forward" can really move now (None = not possible).
+    fn current_seek_amounts(&self) -> (Option<i64>, Option<i64>) {
+        let Some(ch) = self.selected_channel_ref() else {
+            return (None, None);
+        };
+        let now = Self::now_ts();
+        let wall = self.archive_wall_pos();
+        let range = self.mpv.as_ref().and_then(|m| {
+            let pos = m.playback_progress().0;
+            m.seekable_range().map(|(s, e)| ((pos - s).max(0.0), (e - pos).max(0.0)))
+        });
+        let state = SeekState {
+            archive: self.is_playing_archive,
+            paused: self.paused,
+            has_archive: ch.has_archive(),
+            behind_live: wall.map(|w| self.live_picture_wall(now) - w),
+            retention_left: match (wall, ch.catchup_days) {
+                (Some(w), d) if d > 0 => Some(w - (now - i64::from(d) * 86_400)),
+                _ => None,
+            },
+            buffer_back: range.map(|r| r.0),
+            buffer_forward: range.map(|r| r.1),
+        };
+        seek_amounts(&state, 15)
+    }
+
+    fn selected_channel_ref(&self) -> Option<&Channel> {
+        self.selected_channel_id.and_then(|id| self.channels.iter().find(|c| c.id == id))
+    }
+
+    /// Adds the channel being watched to the favorites, or removes it (key S, button in the bar).
+    fn toggle_current_favorite(&mut self) {
+        let Some(ch) = self.selected_channel_ref() else {
+            self.show_hint("Сначала включите какой-нибудь канал");
+            return;
+        };
+        let (id, name, was) = (ch.id, ch.name.clone(), ch.is_favorite);
+        self.toggle_favorite(id);
+        self.show_hint(&if was {
+            format!("«{name}» убран из избранного")
+        } else {
+            format!("«{name}» добавлен в избранное")
+        });
+    }
+
     /// "Where is this channel in the list?": clears the search, opens the list and scrolls to it.
     fn locate_selected_channel(&mut self) {
         let Some(ch) = self.selected_channel() else {
@@ -1458,8 +1503,15 @@ impl IptiviApp {
         match key {
             "up" | "pageup" => self.step_channel(-1),
             "down" | "pagedown" => self.step_channel(1),
-            "left" => self.seek_back(15),
-            "right" => self.seek_forward(15),
+            "left" => match self.current_seek_amounts().0 {
+                Some(n) => self.seek_back(n),
+                None => self.show_hint("Дальше назад перемотать нельзя: у этого канала нет записи"),
+            },
+            "right" => match self.current_seek_amounts().1 {
+                Some(n) => self.seek_forward(n),
+                None => self.show_hint("Вперёд перемотать нельзя"),
+            },
+            "s" => self.toggle_current_favorite(),
             "backspace" | "b" => {
                 if let Some(prev) = self.prev_channel_id {
                     self.tune_channel_by_id(prev);
@@ -3651,6 +3703,7 @@ impl IptiviApp {
                             ("M", "выключить и включить звук"),
                             ("+ и −", "громче и тише"),
                             ("G", "программа передач"),
+                            ("S", "добавить текущий канал в избранное или убрать"),
                             ("L", "найти текущий канал в списке"),
                             ("C", "следующий каталог"),
                             ("B", "вернуться на прошлый канал"),
@@ -3857,7 +3910,9 @@ impl IptiviApp {
         let compact = win_w < 900.0;
         let hide_info = win_w < 840.0;
         let can_return_live = self.is_playing_archive || self.paused;
-        let (can_back, can_forward) = seek_controls(self.is_playing_archive, self.paused, has_arch);
+        let (back_n, forward_n) = self.current_seek_amounts();
+        let (can_back, can_forward) = (back_n.is_some(), forward_n.is_some());
+        let _ = has_arch;
         let hint_now = self.active_hint(now_wall_ts).map(|h| h.to_string());
         // How far behind the live broadcast the picture is: for an archive it is the wall clock
         // minus the moment being shown; while paused it is the amount already buffered.
@@ -4203,12 +4258,13 @@ impl IptiviApp {
                                     .items_center()
                                     .gap_1()
                                     .when(can_back, |d| {
+                                        let n = back_n.unwrap_or(15);
                                         d.child(self.seek_btn(
                                             icons::REWIND_15,
-                                            if compact { "" } else { "Назад 15 с" },
+                                            if compact { String::new() } else { format!("Назад {n} с") },
                                             false,
-                                            cx.listener(|t, _, _, cx| {
-                                                t.seek_back(15);
+                                            cx.listener(move |t, _, _, cx| {
+                                                t.seek_back(n);
                                                 cx.notify();
                                             }),
                                         ))
@@ -4247,15 +4303,18 @@ impl IptiviApp {
                                                     .text_color(rgb(0xFFFFFF)),
                                             ),
                                     )
-                                    .when(can_forward, |d| d.child(self.seek_btn(
-                                        icons::FORWARD_15,
-                                        if compact { "" } else { "Вперёд 15 с" },
-                                        false,
-                                        cx.listener(|t, _, _, cx| {
-                                            t.seek_forward(15);
-                                            cx.notify();
-                                        }),
-                                    ))),
+                                    .when(can_forward, |d| {
+                                        let n = forward_n.unwrap_or(15);
+                                        d.child(self.seek_btn(
+                                            icons::FORWARD_15,
+                                            if compact { String::new() } else { format!("Вперёд {n} с") },
+                                            false,
+                                            cx.listener(move |t, _, _, cx| {
+                                                t.seek_forward(n);
+                                                cx.notify();
+                                            }),
+                                        ))
+                                    }),
                             )
                             .child(
                                 // Volume pill with fixed-width percentage readout
@@ -4314,6 +4373,46 @@ impl IptiviApp {
                                             ),
                                     ),
                             )
+                            .when(selected.is_some(), |d| {
+                                let fav = selected.map(|c| c.is_favorite).unwrap_or(false);
+                                d.child(
+                                    div()
+                                        .h(px(46.0))
+                                        .px(if compact { px(14.0) } else { px(18.0) })
+                                        .rounded_full()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .whitespace_nowrap()
+                                        .bg(if fav { rgb(0x92400E) } else { rgb(0x161E2E) })
+                                        .hover(|s| s.bg(if fav { rgb(0xB45309) } else { rgb(0x273244) }))
+                                        .border_1()
+                                        .border_color(if fav { rgb(0xFBBF24) } else { rgb(0x232E42) })
+                                        .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|t, _, _, cx| {
+                                                t.toggle_current_favorite();
+                                                cx.notify();
+                                            }),
+                                        )
+                                        .child(
+                                            svg()
+                                                .data(if fav { icons::STAR_FULL } else { icons::STAR_OUTLINE })
+                                                .size(px(22.0))
+                                                .text_color(if fav { rgb(0xFBBF24) } else { rgb(0xCBD5E1) }),
+                                        )
+                                        .when(!compact, |d| {
+                                            d.child(
+                                                div()
+                                                    .text_base()
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(0xF8FAFC))
+                                                    .child(if fav { "В избранном" } else { "В избранное" }),
+                                            )
+                                        }),
+                                )
+                            })
                             .child(
                                 // Guide pill button (collapses label on compact windows)
                                 div()
@@ -4427,7 +4526,7 @@ impl IptiviApp {
     fn seek_btn(
         &self,
         icon_data: &'static [u8],
-        label: &'static str,
+        label: String,
         dim: bool,
         handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
@@ -4577,9 +4676,38 @@ fn pct_encode(s: &str) -> String {
 
 /// Which rewind buttons make sense: (back, forward). Back needs an archive, an archive stream or a pause;
 /// forward only exists while we are behind the live picture.
-fn seek_controls(playing_archive: bool, paused: bool, channel_has_archive: bool) -> (bool, bool) {
-    let behind = playing_archive || paused;
-    (behind || channel_has_archive, behind)
+/// What the "back" and "forward" buttons can really do right now.
+struct SeekState {
+    archive: bool,
+    paused: bool,
+    has_archive: bool,
+    /// Recording: seconds between the picture and the live picture.
+    behind_live: Option<i64>,
+    /// Recording: seconds back to the oldest moment the provider still keeps.
+    retention_left: Option<i64>,
+    /// The player's own buffer: seconds behind and ahead of the picture.
+    buffer_back: Option<f64>,
+    buffer_forward: Option<f64>,
+}
+
+/// Seconds the buttons move, at most `step` and never a useless 1-2 s; `None` = the button is hidden.
+/// The labels show these numbers, so they tell the truth ("Назад 8 с" when only 8 s are left).
+fn seek_amounts(s: &SeekState, step: i64) -> (Option<i64>, Option<i64>) {
+    let fit = |x: i64| (x >= 3).then_some(x.min(step));
+    let buffer = |x: Option<f64>| x.and_then(|v| fit(v as i64));
+    if s.archive {
+        (
+            s.retention_left.map_or(Some(step), fit),
+            s.behind_live.map_or(Some(step), fit),
+        )
+    } else if s.has_archive {
+        // Live or paused with an archive: back always works (the archive); forward only in the buffer.
+        (Some(step), if s.paused { buffer(s.buffer_forward) } else { None })
+    } else if s.paused {
+        (buffer(s.buffer_back), buffer(s.buffer_forward))
+    } else {
+        (buffer(s.buffer_back), None)
+    }
 }
 
 /// Joins the non-empty parts with a bullet ("ПАУЗА  •  Сейчас ...").
@@ -4602,15 +4730,47 @@ fn subtitle_fallback(status: &str, group: &str, name: &str) -> String {
 
 #[cfg(test)]
 mod app_tests {
-    use super::{join_parts, pct_encode, seek_controls, subtitle_fallback};
+    use super::{join_parts, pct_encode, seek_amounts, subtitle_fallback, SeekState};
 
     #[test]
     fn rewind_buttons_follow_the_rules() {
-        assert_eq!(seek_controls(false, false, false), (false, false)); // live, no archive
-        assert_eq!(seek_controls(false, false, true), (true, false)); // live, archive
-        assert_eq!(seek_controls(false, true, false), (true, true)); // pause
-        assert_eq!(seek_controls(true, false, false), (true, true)); // archive playing
-        assert_eq!(seek_controls(true, true, true), (true, true));
+        let base = SeekState {
+            archive: false,
+            paused: false,
+            has_archive: false,
+            behind_live: None,
+            retention_left: None,
+            buffer_back: None,
+            buffer_forward: None,
+        };
+        // live without an archive: only what the buffer holds, never forward
+        let live = SeekState { buffer_back: Some(8.4), ..base_copy(&base) };
+        assert_eq!(seek_amounts(&live, 15), (Some(8), None));
+        assert_eq!(seek_amounts(&SeekState { buffer_back: Some(40.0), ..base_copy(&base) }, 15), (Some(15), None));
+        assert_eq!(seek_amounts(&SeekState { buffer_back: Some(2.0), ..base_copy(&base) }, 15), (None, None));
+        assert_eq!(seek_amounts(&base_copy(&base), 15), (None, None)); // nothing known: nothing offered
+        // live with an archive: back is always 15, no forward
+        assert_eq!(seek_amounts(&SeekState { has_archive: true, ..base_copy(&base) }, 15), (Some(15), None));
+        // pause: forward is limited by what is buffered ahead
+        let paused = SeekState { paused: true, buffer_back: Some(30.0), buffer_forward: Some(5.0), ..base_copy(&base) };
+        assert_eq!(seek_amounts(&paused, 15), (Some(15), Some(5)));
+        // recording: forward stops where live begins, back where the provider's memory ends
+        let rec = SeekState { archive: true, behind_live: Some(9), retention_left: Some(4), ..base_copy(&base) };
+        assert_eq!(seek_amounts(&rec, 15), (Some(4), Some(9)));
+        let at_live = SeekState { archive: true, behind_live: Some(1), ..base_copy(&base) };
+        assert_eq!(seek_amounts(&at_live, 15), (Some(15), None));
+        // helper: SeekState is not Copy, copy by fields
+        fn base_copy(b: &SeekState) -> SeekState {
+            SeekState {
+                archive: b.archive,
+                paused: b.paused,
+                has_archive: b.has_archive,
+                behind_live: b.behind_live,
+                retention_left: b.retention_left,
+                buffer_back: b.buffer_back,
+                buffer_forward: b.buffer_forward,
+            }
+        }
     }
 
     #[test]
