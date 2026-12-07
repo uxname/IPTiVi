@@ -17,10 +17,14 @@ use std::time::{Duration, Instant};
 const MAX_REQUEST: usize = 16 * 1024;
 const LIFETIME: Duration = Duration::from_secs(15 * 60);
 const MAX_BAD_REQUESTS: u32 = 30;
+const MAX_NAME: usize = 60;
 
-/// What the phone sent: playlist address and (optional) programme-guide address.
+/// What the phone sent: what to do (`target`: None = add a new list, Some(id) = replace that list),
+/// the list name (may be empty) and the playlist / programme-guide addresses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Received {
+    pub name: String,
+    pub target: Option<i64>,
     pub m3u: String,
     pub xmltv: String,
 }
@@ -34,7 +38,8 @@ pub struct PhoneSetup {
 }
 
 impl PhoneSetup {
-    pub fn start() -> Result<Self, String> {
+    /// `catalogs`: (id, name) of lists that can be replaced. Only names go to the page, never addresses.
+    pub fn start(catalogs: Vec<(i64, String)>) -> Result<Self, String> {
         let ip = local_ip().ok_or("Нет подключения к домашней сети")?;
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))
             .map_err(|e| format!("Не удалось открыть порт: {e}"))?;
@@ -48,7 +53,7 @@ impl PhoneSetup {
         let received = Arc::new(Mutex::new(None));
 
         let (stop2, received2) = (Arc::clone(&stop), Arc::clone(&received));
-        std::thread::spawn(move || serve(listener, &token, &stop2, &received2));
+        std::thread::spawn(move || serve(listener, &token, &catalogs, &stop2, &received2));
         Ok(Self { url, started: Instant::now(), stop, received })
     }
 
@@ -159,6 +164,7 @@ fn random_token() -> String {
 fn serve(
     listener: TcpListener,
     token: &str,
+    catalogs: &[(i64, String)],
     stop: &AtomicBool,
     received: &Mutex<Option<Received>>,
 ) {
@@ -166,7 +172,7 @@ fn serve(
     let mut bad = 0u32;
     while !stop.load(Ordering::SeqCst) && started.elapsed() < LIFETIME && bad < MAX_BAD_REQUESTS {
         match listener.accept() {
-            Ok((stream, peer)) => match handle(stream, peer, token, received) {
+            Ok((stream, peer)) => match handle(stream, peer, token, catalogs, received) {
                 Outcome::Done => break,
                 Outcome::Bad => bad += 1,
                 Outcome::Ignored => {}
@@ -185,7 +191,13 @@ enum Outcome {
     Ignored,
 }
 
-fn handle(mut stream: TcpStream, _peer: SocketAddr, token: &str, received: &Mutex<Option<Received>>) -> Outcome {
+fn handle(
+    mut stream: TcpStream,
+    _peer: SocketAddr,
+    token: &str,
+    catalogs: &[(i64, String)],
+    received: &Mutex<Option<Received>>,
+) -> Outcome {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_nonblocking(false);
     let mut buf = Vec::new();
@@ -212,7 +224,7 @@ fn handle(mut stream: TcpStream, _peer: SocketAddr, token: &str, received: &Mute
     if buf.is_empty() {
         return Outcome::Ignored;
     }
-    let (reply, outcome) = match respond(&buf, token) {
+    let (reply, outcome) = match respond(&buf, token, catalogs) {
         Reply::Page(html) => (http(200, &html), Outcome::Ignored),
         Reply::Done(r, html) => {
             if let Ok(mut g) = received.lock() {
@@ -265,7 +277,7 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 /// Decides what to answer. Pure, so it is tested without any network.
-fn respond(raw: &[u8], token: &str) -> Reply {
+fn respond(raw: &[u8], token: &str, catalogs: &[(i64, String)]) -> Reply {
     let Some(head_end) = find(raw, b"\r\n\r\n") else {
         return Reply::NotFound;
     };
@@ -276,18 +288,31 @@ fn respond(raw: &[u8], token: &str) -> Reply {
         return Reply::NotFound;
     }
     match method {
-        "GET" => Reply::Page(form_page(None)),
+        "GET" => Reply::Page(form_page(catalogs, None)),
         "POST" => {
             let body = String::from_utf8_lossy(&raw[head_end + 4..]);
             let m3u = form_field(&body, "m3u");
             let xmltv = form_field(&body, "xmltv");
+            let name: String = form_field(&body, "name").chars().take(MAX_NAME).collect();
+            let target = match form_field(&body, "target").as_str() {
+                "" | "new" => None,
+                t => match t.parse::<i64>() {
+                    Ok(id) if catalogs.iter().any(|(c, _)| *c == id) => Some(id),
+                    _ => {
+                        return Reply::Bad(form_page(
+                            catalogs,
+                            Some("Такого списка нет. Выберите список из перечня или «Добавить новый список»"),
+                        ));
+                    }
+                },
+            };
             if !valid_location(&m3u) {
-                return Reply::Bad(form_page(Some("Вставьте ссылку на плейлист: она начинается с http:// или https://")));
+                return Reply::Bad(form_page(catalogs, Some("Вставьте ссылку на список каналов: она начинается с http:// или https://")));
             }
             if !xmltv.is_empty() && !valid_location(&xmltv) {
-                return Reply::Bad(form_page(Some("Ссылка на телепрограмму должна начинаться с http:// или https://")));
+                return Reply::Bad(form_page(catalogs, Some("Ссылка на телепрограмму должна начинаться с http:// или https://")));
             }
-            Reply::Done(Received { m3u, xmltv }, done_page())
+            Reply::Done(Received { name, target, m3u, xmltv }, done_page())
         }
         _ => Reply::NotFound,
     }
@@ -340,19 +365,26 @@ fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-fn form_page(error: Option<&str>) -> String {
+fn form_page(catalogs: &[(i64, String)], error: Option<&str>) -> String {
     let err = error
         .map(|e| format!("<p style=\"color:#b91c1c;font-weight:bold\">{}</p>", html_escape(e)))
         .unwrap_or_default();
+    let field = "style=\"width:100%;box-sizing:border-box;font-size:20px;padding:10px\"";
+    // Only names are shown: the secret addresses of existing lists never leave the TV.
+    let options: String = catalogs
+        .iter()
+        .map(|(id, name)| format!("<option value=\"{id}\">Заменить ссылку: {}</option>", html_escape(name)))
+        .collect();
     format!(
-        "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\">\\
-<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Настройка телевизора</title></head>\\
-<body style=\"font-family:sans-serif;max-width:560px;margin:24px auto;padding:0 16px;font-size:20px\">\\
-<h1>Настройка телевизора</h1>{err}\\
-<form method=\"post\"><p><b>Ссылка на плейлист</b><br>\\
-<input name=\"m3u\" style=\"width:100%;font-size:20px;padding:10px\" placeholder=\"http://...\" autofocus></p>\\
-<p><b>Ссылка на телепрограмму</b> (если есть)<br>\\
-<input name=\"xmltv\" style=\"width:100%;font-size:20px;padding:10px\" placeholder=\"http://...\"></p>\\
+        "<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Настройка телевизора</title></head>\
+<body style=\"font-family:sans-serif;max-width:560px;margin:24px auto;padding:0 16px;font-size:20px\">\
+<h1>Настройка телевизора</h1>{err}\
+<form method=\"post\"><p><b>Что сделать</b><br>\
+<select name=\"target\" {field}><option value=\"new\" selected>Добавить новый список</option>{options}</select></p>\
+<p><b>Название</b> (если хотите)<br><input name=\"name\" maxlength=\"{MAX_NAME}\" {field} placeholder=\"Например: Дом\"></p>\
+<p><b>Ссылка на список каналов</b><br><input name=\"m3u\" {field} placeholder=\"http://...\" autofocus></p>\
+<p><b>Ссылка на телепрограмму</b> (если есть)<br><input name=\"xmltv\" {field} placeholder=\"http://...\"></p>\
 <p><button style=\"font-size:22px;padding:12px 24px\">Отправить на телевизор</button></p></form></body></html>"
     )
 }
@@ -377,35 +409,90 @@ mod tests {
         .into_bytes()
     }
 
+    fn cats() -> Vec<(i64, String)> {
+        vec![(7, "Дом".to_string()), (9, "<b>Дача</b>".to_string())]
+    }
+
+    fn done(body: &str) -> Received {
+        match respond(&post("/abc", body), "abc", &cats()) {
+            Reply::Done(r, _) => r,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn replaces_an_existing_list() {
+        let r = done("target=7&name=%D0%94%D0%BE%D0%BC+2&m3u=http%3A%2F%2Fx.tv%2Fp&xmltv=");
+        assert_eq!((r.target, r.name.as_str()), (Some(7), "Дом 2"));
+    }
+
+    #[test]
+    fn target_new_adds_and_missing_target_too() {
+        assert_eq!(done("target=new&m3u=http%3A%2F%2Fx.tv%2Fp").target, None);
+        assert_eq!(done("m3u=http%3A%2F%2Fx.tv%2Fp").target, None);
+    }
+
+    #[test]
+    fn foreign_id_is_rejected_with_400_text() {
+        for t in ["8", "-1", "abc", "7x", "99999999999999999999"] {
+            let body = format!("target={t}&m3u=http%3A%2F%2Fx.tv%2Fp");
+            match respond(&post("/abc", &body), "abc", &cats()) {
+                Reply::Bad(h) => assert!(h.contains("Такого списка нет"), "{t}"),
+                other => panic!("{t}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn name_is_cut_to_60_chars() {
+        let r = done(&format!("name={}&m3u=http%3A%2F%2Fx.tv%2Fp", "я".repeat(100)));
+        assert_eq!(r.name.chars().count(), 60);
+    }
+
+    #[test]
+    fn form_shows_names_but_no_addresses() {
+        let html = form_page(&cats(), None);
+        assert!(html.contains("Заменить ссылку: Дом"));
+        assert!(html.contains("&lt;b&gt;Дача&lt;/b&gt;") && !html.contains("<b>Дача"));
+        // The only "http" allowed is the placeholder hint; no catalog address is printed.
+        assert_eq!(html.matches("http").count(), html.matches("http://...").count());
+        assert!(!html.contains("value=\"http"));
+    }
+
     #[test]
     fn wrong_secret_or_method_gets_404() {
-        assert_eq!(respond(b"GET /nope HTTP/1.1\r\n\r\n", "abc"), Reply::NotFound);
-        assert_eq!(respond(b"GET / HTTP/1.1\r\n\r\n", "abc"), Reply::NotFound);
-        assert_eq!(respond(b"DELETE /abc HTTP/1.1\r\n\r\n", "abc"), Reply::NotFound);
-        assert_eq!(respond(b"garbage", "abc"), Reply::NotFound);
+        assert_eq!(respond(b"GET /nope HTTP/1.1\r\n\r\n", "abc", &cats()), Reply::NotFound);
+        assert_eq!(respond(b"GET / HTTP/1.1\r\n\r\n", "abc", &cats()), Reply::NotFound);
+        assert_eq!(respond(b"DELETE /abc HTTP/1.1\r\n\r\n", "abc", &cats()), Reply::NotFound);
+        assert_eq!(respond(b"garbage", "abc", &cats()), Reply::NotFound);
     }
 
     #[test]
     fn right_secret_serves_the_form() {
-        assert!(matches!(respond(b"GET /abc HTTP/1.1\r\n\r\n", "abc"), Reply::Page(_)));
-        assert!(matches!(respond(b"GET /abc/ HTTP/1.1\r\n\r\n", "abc"), Reply::Page(_)));
+        assert!(matches!(respond(b"GET /abc HTTP/1.1\r\n\r\n", "abc", &cats()), Reply::Page(_)));
+        assert!(matches!(respond(b"GET /abc/ HTTP/1.1\r\n\r\n", "abc", &cats()), Reply::Page(_)));
     }
 
     #[test]
     fn accepts_web_addresses_only() {
-        let ok = respond(&post("/abc", "m3u=http%3A%2F%2Fx.tv%2Fp.m3u8&xmltv="), "abc");
+        let ok = respond(&post("/abc", "m3u=http%3A%2F%2Fx.tv%2Fp.m3u8&xmltv="), "abc", &cats());
         assert_eq!(
             ok,
             Reply::Done(
-                Received { m3u: "http://x.tv/p.m3u8".into(), xmltv: String::new() },
+                Received {
+                    name: String::new(),
+                    target: None,
+                    m3u: "http://x.tv/p.m3u8".into(),
+                    xmltv: String::new()
+                },
                 done_page()
             )
         );
         for bad in ["m3u=%2Fetc%2Fpasswd", "m3u=file%3A%2F%2F%2Fetc%2Fpasswd", "m3u=", "m3u=http%3A%2F%2F"] {
-            assert!(matches!(respond(&post("/abc", bad), "abc"), Reply::Bad(_)), "{bad}");
+            assert!(matches!(respond(&post("/abc", bad), "abc", &cats()), Reply::Bad(_)), "{bad}");
         }
         assert!(matches!(
-            respond(&post("/abc", "m3u=http%3A%2F%2Fx.tv%2Fp&xmltv=ftp%3A%2F%2Fy"), "abc"),
+            respond(&post("/abc", "m3u=http%3A%2F%2Fx.tv%2Fp&xmltv=ftp%3A%2F%2Fy"), "abc", &cats()),
             Reply::Bad(_)
         ));
     }
@@ -447,14 +534,16 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let got = Arc::new(Mutex::new(None));
         let (s2, g2) = (Arc::clone(&stop), Arc::clone(&got));
-        let t = std::thread::spawn(move || serve(listener, "tok", &s2, &g2));
+        let t = std::thread::spawn(move || serve(listener, "tok", &[(1, "Дом".to_string())], &s2, &g2));
 
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        c.write_all(&post("/tok", "m3u=http%3A%2F%2Fa.tv%2Fp&xmltv=")).unwrap();
+        c.write_all(&post("/tok", "target=1&m3u=http%3A%2F%2Fa.tv%2Fp&xmltv=")).unwrap();
         let mut resp = String::new();
         c.read_to_string(&mut resp).unwrap();
         assert!(resp.starts_with("HTTP/1.1 200"));
         t.join().unwrap();
-        assert_eq!(got.lock().unwrap().as_ref().unwrap().m3u, "http://a.tv/p");
+        let g = got.lock().unwrap();
+        let g = g.as_ref().unwrap();
+        assert_eq!((g.m3u.as_str(), g.target), ("http://a.tv/p", Some(1)));
     }
 }

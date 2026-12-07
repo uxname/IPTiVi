@@ -25,7 +25,7 @@ impl QrGrid {
 impl IptiviApp {
     pub(super) fn open_phone_setup(&mut self) {
         self.phone_error = None;
-        match PhoneSetup::start() {
+        match PhoneSetup::start(self.sources.iter().map(|s| (s.id, s.name.clone())).collect()) {
             Ok(ps) => {
                 self.phone_qr = QrGrid::new(&ps.url);
                 self.phone_setup = Some(ps);
@@ -53,6 +53,8 @@ impl IptiviApp {
         };
         self.phone_setup = None;
         self.phone_qr = None;
+        self.catalog_name_input = r.name;
+        self.editing_catalog = r.target;
         self.m3u_input = r.m3u;
         self.xmltv_input = r.xmltv;
         self.open_home();
@@ -116,21 +118,18 @@ impl IptiviApp {
         let url = self.phone_setup.as_ref().map(|p| p.url.clone()).unwrap_or_default();
         let minutes_left = self.phone_setup.as_ref().map(|p| p.minutes_left()).unwrap_or(0);
 
-        div()
+        let cancel = self.bar_button("Отмена", Box::new(|t| t.close_phone_setup()), cx);
+        let bar = self.top_bar("Настройка с телефона", vec![cancel], cx);
+        let body = div()
             .flex_1()
-            .h_full()
+            .min_h_0()
+            .w_full()
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
             .gap_6()
             .p_8()
-            .child(
-                div()
-                    .text_3xl()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child("Настройка с телефона"),
-            )
             .child(
                 div()
                     .flex()
@@ -146,6 +145,12 @@ impl IptiviApp {
                             .child(step("2", "Наведите камеру телефона на код слева"))
                             .child(step("3", "Вставьте ссылку на список каналов от провайдера и нажмите «Отправить»")),
                     ),
+            )
+            .child(
+                div()
+                    .text_xl()
+                    .text_color(rgb(0xA8B5C7))
+                    .child("Здесь можно добавить список или заменить ссылку у уже добавленного"),
             )
             .when(!url.is_empty(), |d| {
                 d.child(
@@ -165,26 +170,16 @@ impl IptiviApp {
                         ),
                 )
             })
-            .child(
-                div()
-                    .px_8()
-                    .py_3()
-                    .rounded_full()
-                    .bg(rgb(0x1B2434))
-                    .hover(|s| s.bg(rgb(0x273244)))
-                    .text_xl()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xE2E8F0))
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.close_phone_setup();
-                            cx.notify();
-                        }),
-                    )
-                    .child("Отмена"),
-            )
+            ;
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(0x0B0E14))
+            .child(bar)
+            .child(body)
             .into_any_element()
     }
 }
