@@ -34,7 +34,10 @@ impl IptiviApp {
         let todo: Vec<(i64, String)> = self
             .sources
             .iter()
-            .filter(|s| s.name == "Playlist" || s.name == "Список каналов")
+            .filter(|s| {
+                let host = s.m3u_location.split('/').nth(2).unwrap_or("").trim_start_matches("www.");
+                s.name == "Playlist" || s.name == "Список каналов" || (!host.is_empty() && s.name == host)
+            })
             .map(|s| (s.id, catalog_name_from_location(&s.m3u_location)))
             .collect();
         if todo.is_empty() {
@@ -143,18 +146,6 @@ impl IptiviApp {
         self.settings_notice = None;
     }
 
-    /// Download the list again (same addresses).
-    pub(super) fn refresh_catalog(&mut self, id: i64) {
-        let Some(src) = self.sources.iter().find(|s| s.id == id).cloned() else {
-            return;
-        };
-        self.editing_catalog = Some(id);
-        self.catalog_name_input = src.name;
-        self.m3u_input = src.m3u_location;
-        self.xmltv_input = src.xmltv_location;
-        self.start_import();
-    }
-
     /// Deleting asks twice: the second press within 5 seconds really deletes.
     pub(super) fn request_delete_catalog(&mut self, id: i64) {
         let now = Self::now_ts();
@@ -212,15 +203,16 @@ impl IptiviApp {
             .child(
                 div()
                     .text_base()
-                    .text_color(rgb(0x94A3B8))
-                    .child("Каталог — это отдельный набор каналов: список каналов от провайдера или аккаунт Zala. Они не смешиваются: на экране всегда открыт один."),
+                    .text_color(rgb(0xB6C2D2))
+                    .child(if self.sources.is_empty() {
+                        "Пока нет ни одного списка каналов. Добавьте первый ниже."
+                    } else {
+                        "Можно добавить несколько списков: на экране всегда открыт один."
+                    }),
             )
             .children(self.sources.iter().map(|src| {
                 let id = src.id;
                 let active = self.active_catalog == Some(id);
-                let detail = src.m3u_location.split('/').nth(2).unwrap_or("").to_string();
-                let confirm_delete =
-                    matches!(self.pending_delete, Some((pid, until)) if pid == id && until >= Self::now_ts());
                 div()
                     .flex()
                     .items_center()
@@ -238,7 +230,7 @@ impl IptiviApp {
                                     .text_color(rgb(0xE2E8F0))
                                     .child(format!("{}{}", Self::catalog_title(src), if active { "  (открыт)" } else { "" })),
                             )
-                            .child(div().text_base().text_color(rgb(0x94A3B8)).child(detail)),
+
                     )
                     .child(
                         div()
@@ -263,22 +255,6 @@ impl IptiviApp {
                                     cx.notify();
                                 }),
                             ))
-                            .child(self.pill_btn(
-                                "Обновить",
-                                false,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.refresh_catalog(id);
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(self.pill_btn(
-                                if confirm_delete { "Точно удалить?" } else { "Удалить" },
-                                confirm_delete,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.request_delete_catalog(id);
-                                    cx.notify();
-                                }),
-                            )),
                     )
             }))
             .into_any_element()

@@ -131,6 +131,13 @@ pub struct IptiviApp {
     home_facts: Vec<crate::home::Fact>,
     /// Programme guide: the list takes the whole screen (no video), for reading long titles.
     epg_expanded: bool,
+    /// Window size from the last frame (layout decisions that `&self` code needs).
+    last_win_w: f32,
+    last_win_h: f32,
+    /// Settings: the rarely needed cards and the login form are folded until asked for.
+    settings_more_open: bool,
+    xtream_open: bool,
+    add_form_open: bool,
     home_fact_idx: usize,
     home_scroll: ScrollHandle,
     home_shelves: Vec<ScrollHandle>,
@@ -242,7 +249,7 @@ impl IptiviApp {
             search_query: String::new(),
             active_view: match init_view {
                 Some("epg") => ActiveView::EpgGrid,
-                Some("settings") => ActiveView::Settings,
+                Some("settings") | Some("settings-all") => ActiveView::Settings,
                 Some("home") => ActiveView::Home,
                 _ if home_cfg.start_on_home => ActiveView::Home,
                 _ => ActiveView::Player,
@@ -297,6 +304,11 @@ impl IptiviApp {
             home_rows: Vec::new(),
             home_facts: Vec::new(),
             epg_expanded: false,
+            last_win_w: 1280.0,
+            last_win_h: 720.0,
+            settings_more_open: false,
+            xtream_open: false,
+            add_form_open: false,
             home_fact_idx: 0,
             home_focus: (0, 0),
             home_seed: SystemTime::now()
@@ -337,6 +349,11 @@ impl IptiviApp {
                 "Не удалось открыть файл с настройками. Плеер работает, но после закрытия ничего не сохранится."
                     .to_string(),
             );
+        }
+        if init_view == Some("settings-all") {
+            // Developer view: every folded part of the settings opened at once.
+            app.settings_more_open = true;
+            app.xtream_open = true;
         }
         if init_view == Some("phone") {
             app.open_phone_setup();
@@ -459,13 +476,20 @@ impl IptiviApp {
     }
 
     fn sidebar_width_for_window(win_w: f32) -> f32 {
-        if win_w >= 1024.0 {
+        if win_w >= 1600.0 {
+            470.0
+        } else if win_w >= 1024.0 {
             390.0
         } else if win_w >= 780.0 {
             340.0
         } else {
             270.0
         }
+    }
+
+    /// The guide is a full-screen list when asked for, and always in a narrow window.
+    fn epg_is_expanded(&self) -> bool {
+        self.epg_expanded || self.last_win_w < 1000.0
     }
 
     fn epg_video_height_logical(win_h: f32) -> f32 {
@@ -478,7 +502,7 @@ impl IptiviApp {
             return;
         };
         if matches!(self.active_view, ActiveView::Settings | ActiveView::Home | ActiveView::Phone)
-            || (self.active_view == ActiveView::EpgGrid && self.epg_expanded)
+            || (self.active_view == ActiveView::EpgGrid && self.epg_is_expanded())
         {
             surface.set_bounds(0, 0, 1, 1, false, 0);
             return;
@@ -1049,6 +1073,7 @@ impl IptiviApp {
                 self.home_notice = Some(format!("Готово. {}", self.status_msg));
                 self.settings_notice = Some(self.status_msg.clone());
                 if manual {
+                    self.add_form_open = false;
                     // The form must not keep the old link: it contains the secret key.
                     self.editing_catalog = None;
                     self.catalog_name_input.clear();
@@ -1407,6 +1432,8 @@ impl IptiviApp {
                 self.focused_input = FocusedInput::Search;
             }
             "h" => self.open_home(),
+            "+" | "=" | "plus" | "equal" => self.adjust_volume(10),
+            "-" | "minus" => self.adjust_volume(-10),
             "c" => self.cycle_catalog(),
             "l" => self.locate_selected_channel(),
             "escape" => {
@@ -1503,6 +1530,8 @@ impl Render for IptiviApp {
             window.activate();
             cx.activate(true);
         }
+        self.last_win_w = f32::from(window.viewport_size().width);
+        self.last_win_h = f32::from(window.viewport_size().height);
         self.fullscreen = window.is_fullscreen();
         self.sync_video_bounds(window);
 
@@ -1552,7 +1581,7 @@ impl Render for IptiviApp {
                             .flex()
                             .flex_col()
                             .overflow_hidden()
-                            .when(!self.epg_expanded, |d| {
+                            .when(!self.epg_is_expanded(), |d| {
                                 d.child(
                                     div()
                                         .h(px(epg_video_h))
@@ -1633,7 +1662,8 @@ impl IptiviApp {
     fn render_sidebar(&self, win_w: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let sidebar_w = Self::sidebar_width_for_window(win_w);
         let compact_list = win_w < 1024.0;
-        let rail_w = if win_w >= 1024.0 { 82.0 } else if win_w >= 780.0 { 66.0 } else { 58.0 };
+        // Wide enough for the word "Настройки" under its icon.
+        let rail_w = if win_w >= 900.0 { 88.0 } else if win_w >= 780.0 { 78.0 } else { 66.0 };
         let search_focused = self.focused_input == FocusedInput::Search;
         let search_text = if self.search_query.is_empty() {
             "Поиск канала...".to_string()
@@ -1740,7 +1770,15 @@ impl IptiviApp {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(div().px_3().pt_3().child(self.catalog_chip(cx)))
+                    .child(
+                        div()
+                            .px_3()
+                            .pt_3()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(self.catalog_chip(cx))
+                    )
                     .child(
                         div()
                             .px_3()
@@ -1769,25 +1807,6 @@ impl IptiviApp {
                                     .flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(
-                                        div()
-                                            .px_3()
-                                            .py_1()
-                                            .rounded_full()
-                                            .bg(rgb(0x1B2434))
-                                            .hover(|s| s.bg(rgb(0x273244)))
-                                            .cursor_pointer()
-                                            .text_sm()
-                                            .text_color(rgb(0xE2E8F0))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.locate_selected_channel();
-                                                    cx.notify();
-                                                }),
-                                            )
-                                            .child("Найти текущий"),
-                                    )
                                     .child(
                                         div()
                                             .px_2()
@@ -2481,14 +2500,14 @@ impl IptiviApp {
                                 this.refresh_channel_epg();
                                 cx.notify();
                             })))
-                            .child(self.pill_btn(
+                            .when(self.last_win_w >= 1000.0, |d| d                            .child(self.pill_btn(
                                 if self.epg_expanded { "Показать видео" } else { "Развернуть список" },
                                 self.epg_expanded,
                                 cx.listener(|this, _, _, cx| {
                                     this.epg_expanded = !this.epg_expanded;
                                     cx.notify();
                                 }),
-                            ))
+                            )))
                             .child(self.svg_circle_btn(
                                 icons::CLOSE,
                                 44.0,
@@ -2576,7 +2595,7 @@ impl IptiviApp {
                                             // screen; now it keeps a fixed height and scrolls.
                                             div()
                                                 .id("epg-description")
-                                                .max_h(px(96.0))
+                                                .max_h(px(if self.epg_is_expanded() { 44.0 } else { 96.0 }))
                                                 .overflow_y_scroll()
                                                 .text_sm()
                                                 .text_color(rgb(0x94A3B8))
@@ -2618,7 +2637,7 @@ impl IptiviApp {
                                     )
                                 }),
                         )
-                        .when(archive_url_at.is_some(), |d| {
+                        .when(archive_url_at.is_some() && !self.epg_is_expanded(), |d| {
                             d.child(
                                 // Clickable minute-level archive scrubber + quick minute step buttons
                                 div()
@@ -2764,7 +2783,7 @@ impl IptiviApp {
                                         };
 
                                         div()
-                                            .h(px(if this.epg_expanded { 104.0 } else { 66.0 }))
+                                            .h(px(if this.epg_is_expanded() { 104.0 } else { 66.0 }))
                                             .pb_1p5()
                                             .child(
                                                 div()
@@ -2851,8 +2870,8 @@ impl IptiviApp {
                                                             .child(
                                                                 div()
                                                                     .overflow_hidden()
-                                                                    .when(this.epg_expanded, |d| d.line_clamp(2))
-                                                                    .when(!this.epg_expanded, |d| d.whitespace_nowrap().text_ellipsis())
+                                                                    .when(this.epg_is_expanded(), |d| d.line_clamp(2))
+                                                                    .when(!this.epg_is_expanded(), |d| d.whitespace_nowrap().text_ellipsis())
                                                                     .text_base()
                                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                                     .child(p.title.clone()),
@@ -2939,6 +2958,31 @@ impl IptiviApp {
             .flex_col()
             .gap_5()
             .child(self.render_catalogs_settings(cx))
+            .when(!(self.sources.is_empty() || self.editing_catalog.is_some() || self.add_form_open), |d| {
+                d.child(
+                    div()
+                        .px_5()
+                        .py_4()
+                        .rounded_xl()
+                        .bg(rgb(0x1D4ED8))
+                        .hover(|s| s.bg(rgb(0x2563EB)))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.add_form_open = true;
+                                this.settings_notice = None;
+                                cx.notify();
+                            }),
+                        )
+                        .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(0xFFFFFF)).child("Добавить список каналов"))
+                        .child(div().text_2xl().text_color(rgb(0xFFFFFF)).child("+")),
+                )
+            })
+            .when(self.sources.is_empty() || self.editing_catalog.is_some() || self.add_form_open, |d| d
             .child(
                 // Playlist & EPG sources
                 div()
@@ -2959,12 +3003,6 @@ impl IptiviApp {
                             } else {
                                 "Добавить список каналов"
                             }),
-                    )
-                    .child(
-                        div()
-                            .text_base()
-                            .text_color(rgb(0xB6C2D2))
-                            .child("Можно добавить несколько списков: у каждого будет своё название, а на экране всегда виден один. Чтобы поменять ссылку у уже добавленного, нажмите «Изменить» рядом с ним."),
                     )
                     .when(self.import_in_progress.load(Ordering::SeqCst) || self.settings_notice.is_some(), |d| {
                         d.child(
@@ -2993,6 +3031,15 @@ impl IptiviApp {
                             .child(div().text_base().text_color(rgb(0xB6C2D2)).child("Название (как показывать на вкладках):"))
                             .child(self.input_field(&self.catalog_name_input, "Например: Дом (необязательно)", FocusedInput::CatalogName, cx)),
                     )
+                    .child(self.pill_btn(
+                        if self.xtream_open { "Скрыть вход по логину и паролю" } else { "У меня логин и пароль" },
+                        self.xtream_open,
+                        cx.listener(|this, _, _, cx| {
+                            this.xtream_open = !this.xtream_open;
+                            cx.notify();
+                        }),
+                    ))
+                    .when(self.xtream_open, |d| d
                     .child(
                         div()
                             .flex()
@@ -3109,14 +3156,14 @@ impl IptiviApp {
                                     )
                                     .child(self.pill_btn(
                                         "Войти по логину и паролю",
-                                        true,
+                                        false,
                                         cx.listener(|this, _, _, cx| {
                                             this.apply_xtream_login();
                                             cx.notify();
                                         }),
                                     )),
                             ),
-                    )
+                    ))
                     .child(
                         div()
                             .flex()
@@ -3317,8 +3364,17 @@ impl IptiviApp {
                                     )
                                     .child(if self.editing_catalog.is_some() { "Сохранить и обновить" } else { "Добавить и загрузить" }),
                             )
-                            .when(self.editing_catalog.is_some(), |d| {
+                            .when_some(self.editing_catalog, |d, id| {
+                                let confirm = matches!(self.pending_delete, Some((pid, until)) if pid == id && until >= Self::now_ts());
                                 d.child(self.pill_btn(
+                                    if confirm { "Точно удалить?" } else { "Удалить список" },
+                                    confirm,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.request_delete_catalog(id);
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(self.pill_btn(
                                     "Отмена",
                                     false,
                                     cx.listener(|this, _, _, cx| {
@@ -3340,7 +3396,37 @@ impl IptiviApp {
                             .text_color(rgb(0xB6C2D2))
                             .child(self.status_msg.clone()),
                     )
+            ))
+            .child(
+                div()
+                    .px_5()
+                    .py_4()
+                    .rounded_xl()
+                    .bg(rgb(0x111620))
+                    .border_1()
+                    .border_color(rgb(0x1F2735))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(0x161D29)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.settings_more_open = !this.settings_more_open;
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).child("Дополнительно"))
+                            .child(div().text_base().text_color(rgb(0xB6C2D2)).child("Как показывать видео, обновление списка, группы каналов, главная страница, клавиши")),
+                    )
+                    .child(div().text_2xl().text_color(rgb(0x7DD3FC)).child(if self.settings_more_open { "▲" } else { "▼" })),
             )
+            .when(self.settings_more_open, |d| d
             .child(
                 // Rare channel management actions (Favorites edit mode, OSD, Group hiding)
                 div()
@@ -3504,6 +3590,7 @@ impl IptiviApp {
                             ("Пробел", "пауза; во время паузы можно перемотать назад"),
                             ("F", "на весь экран и обратно"),
                             ("M", "выключить и включить звук"),
+                            ("+ и −", "громче и тише"),
                             ("G", "программа передач"),
                             ("L", "найти текущий канал в списке"),
                             ("C", "следующий каталог"),
@@ -3527,6 +3614,7 @@ impl IptiviApp {
                                 .child(div().text_color(rgb(0xB6C2D2)).child(what))
                         }),
                     ),
+            )
             )
             ;
         let close = self.bar_button("Закрыть", Box::new(|t| t.close_settings()), cx);
@@ -3707,7 +3795,7 @@ impl IptiviApp {
         } else {
             format!("{}%", self.volume)
         };
-        let compact = win_w < 1080.0;
+        let compact = win_w < 900.0;
         let hide_info = win_w < 840.0;
         let can_return_live = self.is_playing_archive || self.paused;
         let hint_now = self.active_hint(now_wall_ts).map(|h| h.to_string());
@@ -3721,13 +3809,6 @@ impl IptiviApp {
             None
         };
         let selected_id = selected.map(|c| c.id);
-        let status_badge = if self.last_reconnecting {
-            Some(("Переподключение...", rgb(0xDC2626)))
-        } else if self.last_buffering {
-            Some(("Загрузка видео...", rgb(0xD97706)))
-        } else {
-            None
-        };
 
         // Fixed geometry so cursor X maps 1:1 to timeline & floating tooltip
         // Left: px_4 (16) + badge (92) + gap_2 (8) + left_time (72) + gap_2 (8) = 196
@@ -4034,7 +4115,7 @@ impl IptiviApp {
                                         } else if next_str.is_empty() {
                                             now_str
                                         } else {
-                                            format!("{now_str}  •  {next_str}")
+                                            if win_w < 1100.0 { now_str } else { format!("{now_str}  •  {next_str}") }
                                         }),
                                 ),
                         )
@@ -4046,16 +4127,6 @@ impl IptiviApp {
                             .flex()
                             .items_center()
                             .gap_3()
-                            .child(self.svg_circle_btn(
-                                icons::MENU,
-                                44.0,
-                                20.0,
-                                self.sidebar_visible,
-                                cx.listener(|t, _, _, cx| {
-                                    t.sidebar_visible = !t.sidebar_visible;
-                                    cx.notify();
-                                }),
-                            ))
                             .child(
                                 // Center transport pill
                                 div()
@@ -4068,16 +4139,6 @@ impl IptiviApp {
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .child(self.svg_circle_btn(
-                                        icons::PREV_CH,
-                                        40.0,
-                                        22.0,
-                                        false,
-                                        cx.listener(|t, _, _, cx| {
-                                            t.step_channel(-1);
-                                            cx.notify();
-                                        }),
-                                    ))
                                     .child(self.seek_btn(
                                         icons::REWIND_15,
                                         if compact { "" } else { "Назад 15 с" },
@@ -4129,17 +4190,7 @@ impl IptiviApp {
                                             t.seek_forward(15);
                                             cx.notify();
                                         }),
-                                    )))
-                                    .child(self.svg_circle_btn(
-                                        icons::NEXT_CH,
-                                        40.0,
-                                        22.0,
-                                        false,
-                                        cx.listener(|t, _, _, cx| {
-                                            t.step_channel(1);
-                                            cx.notify();
-                                        }),
-                                    )),
+                                    ))),
                             )
                             .child(
                                 // Volume pill with fixed-width percentage readout
@@ -4153,16 +4204,6 @@ impl IptiviApp {
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .child(self.svg_circle_btn(
-                                        icons::MINUS,
-                                        36.0,
-                                        16.0,
-                                        false,
-                                        cx.listener(|t, _, _, cx| {
-                                            t.adjust_volume(-10);
-                                            cx.notify();
-                                        }),
-                                    ))
                                     .child(
                                         div()
                                             .w(px(74.0))
@@ -4206,60 +4247,8 @@ impl IptiviApp {
                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                     .child(vol_label),
                                             ),
-                                    )
-                                    .child(self.svg_circle_btn(
-                                        icons::PLUS,
-                                        36.0,
-                                        16.0,
-                                        false,
-                                        cx.listener(|t, _, _, cx| {
-                                            t.adjust_volume(10);
-                                            cx.notify();
-                                        }),
-                                    )),
+                                    ),
                             )
-                            .when_some(status_badge, |d, (label, bg)| {
-                                d.child(
-                                    div()
-                                        .h(px(38.0))
-                                        .px_3()
-                                        .rounded_full()
-                                        .bg(bg)
-                                        .flex()
-                                        .items_center()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(rgb(0xFFFFFF))
-                                        .child(label),
-                                )
-                            })
-                            .when(can_return_live, |d| {
-                                d.child(
-                                    div()
-                                        .h(px(40.0))
-                                        .px_3()
-                                        .rounded_full()
-                                        .bg(rgb(0x059669))
-                                        .hover(|s| s.bg(rgb(0x10B981)))
-                                        .flex()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(rgb(0xFFFFFF))
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |t, _, _, cx| {
-                                                if let Some(id) = selected_id {
-                                                    t.tune_channel_by_id(id);
-                                                }
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child("В эфир"),
-                                )
-                            })
                             .child(
                                 // Guide pill button (collapses label on compact windows)
                                 div()
@@ -4438,7 +4427,7 @@ impl IptiviApp {
     ) -> impl IntoElement {
         div()
             .w_full()
-            .py_2p5()
+            .py(px(if self.last_win_h < 640.0 { 4.0 } else { 10.0 }))
             .rounded_xl()
             .flex()
             .flex_col()

@@ -26,7 +26,8 @@ impl IptiviApp {
     /// "Каталог: имя · тип": always shows which catalog is open; a click switches to the next one
     /// (or opens the settings when there is only one).
     pub(super) fn catalog_chip(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let Some(src) = self.active_catalog_info() else {
+        // With a single catalog the chip would only repeat a name nobody needs.
+        let Some(src) = self.active_catalog_info().filter(|_| self.sources.len() > 1) else {
             return div().into_any_element();
         };
         let several = self.sources.len() > 1;

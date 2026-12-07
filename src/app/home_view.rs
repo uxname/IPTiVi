@@ -22,6 +22,8 @@ pub(super) struct HomeConfig {
     pub typical: bool,
     pub frequent: bool,
     pub new: bool,
+    /// The statistics tile (hidden by default: the home screen stays calm).
+    pub facts: bool,
     /// Count viewings at all; off means nothing is recorded.
     pub stats: bool,
     pub start_on_home: bool,
@@ -35,6 +37,7 @@ impl HomeConfig {
             typical: db.flag("home_typical", true),
             frequent: db.flag("home_frequent", true),
             new: db.flag("home_new", true),
+            facts: db.flag("home_facts", false),
             stats: db.flag("stats_enabled", true),
             start_on_home: db.flag("start_on_home", true),
         }
@@ -244,7 +247,7 @@ impl IptiviApp {
             .count();
         let name_of = |u: &str| by_url.get(u).map(|c| c.name.clone());
         self.home_facts = home::facts(&log, now, tz, &name_of, self.channels.len(), with_archive);
-        if !self.home_facts.is_empty() {
+        if cfg.facts && !self.home_facts.is_empty() {
             let mut info = Self::tile(0);
             info.info = true;
             match rows.first_mut() {
@@ -439,6 +442,7 @@ impl IptiviApp {
             "home_typical" => &mut cfg.typical,
             "home_frequent" => &mut cfg.frequent,
             "home_new" => &mut cfg.new,
+            "home_facts" => &mut cfg.facts,
             "stats_enabled" => &mut cfg.stats,
             "start_on_home" => &mut cfg.start_on_home,
             _ => return,
@@ -848,6 +852,7 @@ impl IptiviApp {
             "home_typical" => c.typical,
             "home_frequent" => c.frequent,
             "home_new" => c.new,
+            "home_facts" => c.facts,
             "stats_enabled" => c.stats,
             "start_on_home" => c.start_on_home,
             _ => false,
@@ -944,6 +949,7 @@ impl IptiviApp {
             .child(self.flag_row("home_typical", "Обычно в это время вы смотрите", "", cx))
             .child(self.flag_row("home_frequent", "Чаще всего вы смотрите", "", cx))
             .child(self.flag_row("home_new", "Попробуйте новое", "Каналы, которые вы ещё не смотрели", cx))
+            .child(self.flag_row("home_facts", "Интересные факты о просмотре", "Плитка с вашей статистикой на главной", cx))
             .child(self.flag_row("stats_enabled", "Запоминать, что вы смотрите", "Нужно для рядов выше. Хранится только на этом устройстве", cx))
             .child(
                 div()

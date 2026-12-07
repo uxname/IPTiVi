@@ -127,6 +127,7 @@ fn main() {
             init_view = match args[i + 1].as_str() {
                 "epg" => Some("epg"),
                 "settings" => Some("settings"),
+                "settings-all" => Some("settings-all"),
                 "home" => Some("home"),
                 "phone" => Some("phone"),
                 _ => None,
