@@ -188,6 +188,7 @@ impl IptiviApp {
                 return;
             }
             let agent: ureq::Agent = ureq::Agent::config_builder()
+                .tls_config(crate::net::tls())
                 .timeout_connect(Some(Duration::from_secs(6)))
                 .timeout_recv_response(Some(Duration::from_secs(8)))
                 .timeout_per_read(Some(Duration::from_secs(8)))
@@ -417,6 +418,7 @@ impl IptiviApp {
         let (url, ch_url) = (ch.url.clone(), ch.url.clone());
         std::thread::spawn(move || {
             let agent: ureq::Agent = ureq::Agent::config_builder()
+                .tls_config(crate::net::tls())
                 .timeout_connect(Some(Duration::from_secs(6)))
                 .timeout_recv_response(Some(Duration::from_secs(8)))
                 .timeout_per_read(Some(Duration::from_secs(8)))

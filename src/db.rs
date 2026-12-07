@@ -13,6 +13,9 @@ pub struct Database {
     conn: Connection,
 }
 
+/// Current database layout (PRAGMA user_version). Raise it when a release changes a table.
+const SCHEMA_VERSION: i64 = 1;
+
 impl Database {
     pub fn open(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
@@ -30,12 +33,79 @@ impl Database {
 
         let db = Self { conn };
         db.init_schema()?;
+        // Version marker: lets a later release recognise (and convert) an older layout, and lets an
+        // older program notice a newer one instead of silently misreading it.
+        let version: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap_or(0);
+        if version > SCHEMA_VERSION {
+            crate::logger::log_warn(&format!("Database layout {version} is newer than this program ({SCHEMA_VERSION})"));
+        } else if version < SCHEMA_VERSION {
+            let _ = db.conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"));
+        }
         {
             use std::os::unix::fs::PermissionsExt;
             // The file holds account passwords: only the owner may read it.
             let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
         }
         Ok(db)
+    }
+
+    /// Opens the database; a file that is not a database any more (damaged flash after an
+    /// unplugged TV box) is moved aside with its -wal/-shm and a fresh one is made, so the player
+    /// never ends up unable to store a list. Other failures (full disk, no rights, busy) leave
+    /// the file alone: a good database must never be hidden by a transient error.
+    /// Returns the new name of the moved file when that happened.
+    pub fn open_or_recover(path: &Path) -> Result<(Self, Option<String>), String> {
+        match Self::open(path) {
+            Ok(db) => Ok((db, None)),
+            Err(e) if path.exists() && Self::looks_corrupt(&e) => {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let moved = format!("{name}.corrupt-{ts}");
+                std::fs::rename(path, path.with_file_name(&moved))
+                    .map_err(|re| format!("{e}; could not move the file aside: {re}"))?;
+                for ext in ["-wal", "-shm"] {
+                    let _ = std::fs::rename(
+                        path.with_file_name(format!("{name}{ext}")),
+                        path.with_file_name(format!("{moved}{ext}")),
+                    );
+                }
+                Self::prune_corrupt_copies(path, &name);
+                Self::open(path).map(|db| (db, Some(moved)))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn looks_corrupt(err: &str) -> bool {
+        let e = err.to_lowercase();
+        e.contains("not a database") || e.contains("malformed") || e.contains("corrupt")
+    }
+
+    /// Keeps only the two newest moved-aside copies, so repeated damage cannot fill the disk.
+    fn prune_corrupt_copies(path: &Path, name: &str) {
+        let Some(dir) = path.parent() else { return };
+        let prefix = format!("{name}.corrupt-");
+        let mut copies: Vec<_> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                let n = e.file_name().to_string_lossy().into_owned();
+                n.starts_with(&prefix) && !n.ends_with("-wal") && !n.ends_with("-shm")
+            })
+            .map(|e| e.path())
+            .collect();
+        copies.sort();
+        while copies.len() > 2 {
+            let old = copies.remove(0);
+            let _ = std::fs::remove_file(&old);
+            for ext in ["-wal", "-shm"] {
+                let _ = std::fs::remove_file(format!("{}{ext}", old.display()));
+            }
+        }
     }
 
     /// True when the data lives only in memory (the file could not be opened).
@@ -1039,5 +1109,23 @@ mod tests {
         let win = db.get_epg_window(&["ch1".to_string()], start, end).unwrap();
         assert_eq!(win["ch1"].len(), 1);
         assert_eq!(win["ch1"][0].title, "Current");
+    }
+
+    #[test]
+    fn damaged_file_is_moved_aside_and_a_fresh_database_opens() {
+        let dir = std::env::temp_dir().join(format!("iptivi-recover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("iptivi.db");
+        std::fs::write(&path, b"this is not an sqlite file, just eighty bytes of text......................").unwrap();
+        let (db, moved) = Database::open_or_recover(&path).unwrap();
+        assert!(!db.is_temporary());
+        assert!(moved.is_some_and(|m| dir.join(m).exists()));
+        assert!(db.reopen().is_ok());
+        // a healthy file is left alone
+        drop(db);
+        let (_, moved2) = Database::open_or_recover(&path).unwrap();
+        assert!(moved2.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

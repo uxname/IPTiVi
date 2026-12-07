@@ -242,10 +242,12 @@ impl MpvEngine {
             libc::setlocale(libc::LC_NUMERIC, c_locale.as_ptr());
         }
 
-        let low_mem = hwdec == "no";
         // "auto-copy" tries NVIDIA CUDA first and fails on many streams (errors and broken first
         // frames on every channel switch, measured). VAAPI first works on Intel/AMD and most boards;
         // the rest of the list is the old behaviour.
+        // Only known values reach libmpv (the setting lives in a file anyone with the account can edit).
+        let hwdec = if matches!(hwdec, "auto-copy" | "no" | "auto-safe" | "auto") { hwdec } else { "auto-copy" };
+        let low_mem = hwdec == "no";
         let hwdec_opt = if hwdec == "auto-copy" {
             "vaapi-copy,nvdec-copy,auto-copy".to_string()
         } else {
@@ -273,7 +275,9 @@ impl MpvEngine {
             // Newer options may be missing in an older libmpv (the AppImage carries Debian 12's 0.35,
             // where input-cursor-passthrough does not exist): skip them, never refuse to start.
             // The video window is click-through by its own X11 input shape anyway.
-            for (name, value) in [("input-vo-keyboard", "no"), ("input-cursor", "no"), ("input-cursor-passthrough", "yes")] {
+            // ytdl would start a user-installed yt-dlp with the (secret-bearing) URL of every channel that
+            // fails to open; IPTV streams never need it.
+            for (name, value) in [("ytdl", "no"), ("input-vo-keyboard", "no"), ("input-cursor", "no"), ("input-cursor-passthrough", "yes")] {
                 if init.set_option(name, value).is_err() {
                     crate::logger::log_warn(&format!("libmpv has no option {name}, skipped"));
                 }
@@ -466,6 +470,15 @@ impl MpvEngine {
             }
             thread::sleep(Duration::from_millis(20));
         }
+        // "Idle" only says the stream is closed. The video output (vo=x11 draws into the window
+        // with MIT-SHM) may still be alive: wait, a little longer, until it is gone too.
+        for _ in 0..30 {
+            let vo: String = self.mpv.get_property("current-vo").unwrap_or_default();
+            if vo.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// True when mpv has nothing loaded (a stream failed to open or was lost).
@@ -557,10 +570,19 @@ impl MpvEngine {
 }
 
 fn escape_ass(s: &str) -> String {
-    s.replace('\\', "\\\\")
+    // A backslash followed by N or h would still be read as a line break / hard space after
+    // doubling, so a zero-width space is put after each backslash instead. Control characters go,
+    // and an absurdly long title is cut.
+    let cleaned: String = s
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n')
+        .map(|c| if c == '\n' { ' ' } else { c })
+        .take(300)
+        .collect();
+    cleaned
+        .replace('\\', "\\\u{200B}")
         .replace('{', "\\{")
         .replace('}', "\\}")
-        .replace('\n', " ")
 }
 
 /// The seekable range that contains `pos` (else the first one), from mpv's `demuxer-cache-state`.
@@ -592,6 +614,15 @@ mod tests {
         assert_eq!(parse_seekable(two, 30.0), Some((0.0, 10.0))); // none contains it: the first
         assert_eq!(parse_seekable(r#"{"seekable-ranges":[]}"#, 1.0), None);
         assert_eq!(parse_seekable("not json", 1.0), None);
+    }
+
+    #[test]
+    fn ass_escape_leaves_no_tag_or_break_sequences() {
+        let out = super::escape_ass("A{\\an8}B\\Nc\\h d\r\n\u{7}");
+        assert!(!out.contains("\\N") && !out.contains("\\h"), "{out}");
+        assert!(!out.contains('{') || out.contains("\\{"));
+        assert!(!out.contains('\r') && !out.contains('\u{7}'));
+        assert!(super::escape_ass(&"x".repeat(1000)).chars().count() <= 300);
     }
 }
 

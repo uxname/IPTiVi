@@ -8,6 +8,7 @@ mod logger;
 mod logos;
 mod m3u;
 mod models;
+mod net;
 mod phone_setup;
 mod player;
 mod search;
@@ -34,6 +35,12 @@ fn main() {
     unsafe {
         let c_locale = c"C";
         libc::setlocale(libc::LC_NUMERIC, c_locale.as_ptr());
+    }
+
+    // Everything the program writes (database with account passwords, logs, caches) is private
+    // to its owner from the first byte, including the -wal/-shm files SQLite creates later.
+    unsafe {
+        libc::umask(0o077);
     }
 
     // Many threads (mpv, GPU driver, UI) each get a 64 MB glibc arena that keeps freed memory.
@@ -82,8 +89,14 @@ fn main() {
     };
 
     let db_path = default_db_path();
-    let db = match Database::open(&db_path) {
-        Ok(db) => db,
+    let db = match Database::open_or_recover(&db_path) {
+        Ok((db, moved)) => {
+            if let Some(name) = moved {
+                logger::log_error(&format!("Database file was damaged and moved to {name}; a new one was created"));
+                let _ = db.save_setting("db_recovered", &name);
+            }
+            db
+        }
         Err(e) => {
             // Better a working player that forgets everything than a window that never opens.
             logger::log_error(&format!("Failed to open SQLite database: {e}"));
@@ -128,7 +141,7 @@ fn main() {
     if is_cli_import {
         let m3u_loc = &args[2];
         let mut db = db;
-        let reader = app::open_location_reader(m3u_loc).expect("Failed to open M3U");
+        let reader = app::open_location_reader(m3u_loc, app::MAX_M3U_BYTES).expect("Failed to open M3U");
         let sid = db
             .upsert_source(&app::default_catalog_name(m3u_loc), m3u_loc, "", now_ts)
             .expect("Failed to upsert source");
@@ -138,7 +151,7 @@ fn main() {
         println!("Imported channels: {ch_count}");
         if let Some(epg) = epg_url {
             println!("Importing EPG from: {epg}");
-            let epg_reader = app::open_location_reader(&epg).expect("Failed to open EPG");
+            let epg_reader = app::open_location_reader(&epg, app::MAX_XMLTV_BYTES).expect("Failed to open EPG");
             let epg_count = db
                 .import_xmltv_atomic(sid, epg_reader)
                 .expect("Failed to import XMLTV");

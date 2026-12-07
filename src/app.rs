@@ -269,6 +269,10 @@ impl IptiviApp {
         };
 
         let logo_cache = Arc::new(LogoCache::new(default_cache_dir(), 50));
+        {
+            let lc = Arc::clone(&logo_cache);
+            std::thread::spawn(move || lc.sweep_unsafe());
+        }
         let selected_channel_id = settings
             .last_channel_id
             .filter(|id| channels.iter().any(|c| c.id == *id))
@@ -420,9 +424,17 @@ impl IptiviApp {
         app.fix_default_catalog_names();
         if app.db.lock().map(|g| g.is_temporary()).unwrap_or(false) {
             app.home_notice = Some(
-                "Не удалось открыть файл с настройками. Плеер работает, но после закрытия ничего не сохранится."
+                "Не удалось открыть файл с данными. Плеер работает, но список каналов добавить и сохранить настройки сейчас нельзя."
                     .to_string(),
             );
+        } else if app.db.lock().ok().and_then(|g| g.get_setting("db_recovered")).is_some_and(|v| !v.is_empty()) {
+            app.home_notice = Some(
+                "Файл с данными был повреждён и отложен в сторону. Создан новый: добавьте список каналов заново (Настройки)."
+                    .to_string(),
+            );
+            if let Ok(g) = app.db.lock() {
+                let _ = g.save_setting("db_recovered", "");
+            }
         }
         if init_view == Some("settings-all") {
             // Developer view: every folded part of the settings opened at once.
@@ -1243,7 +1255,7 @@ impl IptiviApp {
         let in_progress = Arc::clone(&self.import_in_progress);
 
         std::thread::spawn(move || {
-            let res = (|| -> Result<String, String> {
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
                 let mut msg_parts = Vec::new();
                 let mut auto_epg: Option<String> = None;
 
@@ -1255,7 +1267,7 @@ impl IptiviApp {
 
                 let mut import_sid = 0i64;
                 if !m3u_loc.is_empty() {
-                    let reader = open_location_reader(&m3u_loc)?;
+                    let reader = open_location_reader(&m3u_loc, MAX_M3U_BYTES)?;
                     // Editing: the new address is saved only now that it answered, so a typo
                     // never replaces a working link.
                     if let Some(id) = editing {
@@ -1275,13 +1287,14 @@ impl IptiviApp {
                 };
                 if let Some(epg) = effective_xml {
                     stage.store(1, Ordering::Relaxed);
-                    let reader = open_location_reader(&epg)?;
+                    let reader = open_location_reader(&epg, MAX_XMLTV_BYTES)?;
                     let _programmes = idb.import_xmltv_atomic(import_sid, reader)?;
                     msg_parts.push("Телепрограмма загружена".to_string());
                 }
 
                 Ok(format!("{}.", msg_parts.join(". ")))
-            })();
+            }))
+            .unwrap_or_else(|_| Err("Внутренняя ошибка при загрузке списка".to_string()));
             release_free_memory();
 
             if let Err(ref e) = res {
@@ -1392,7 +1405,8 @@ impl IptiviApp {
         let due_source = self
             .sources
             .iter()
-            .find(|s| now - s.updated_at >= interval_secs)
+            // A clock that was far in the future once must not stop refreshing for good.
+            .find(|s| now - s.updated_at >= interval_secs || s.updated_at > now + 86_400)
             .cloned();
 
         if let Some(src) = due_source {
@@ -1413,21 +1427,22 @@ impl IptiviApp {
             self.last_auto_refresh_try = now;
             logger::log_info(&format!("Auto-refreshing playlist: {}", logger::redact_url(&m3u_loc)));
             std::thread::spawn(move || {
-                let res = (|| -> Result<String, String> {
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
                     let mut idb = db
                         .lock()
                         .map_err(|_| "DB lock error".to_string())?
                         .reopen()?;
-                    let reader = open_location_reader(&m3u_loc)?;
+                    let reader = open_location_reader(&m3u_loc, MAX_M3U_BYTES)?;
                     let sid = idb.upsert_source(&src_name, &m3u_loc, &xml_loc, Self::now_ts())?;
                     let (count, auto_epg) = idb.import_m3u_atomic(sid, reader)?;
                     let effective_xml = if !xml_loc.is_empty() { Some(xml_loc) } else { auto_epg };
                     if let Some(epg) = effective_xml {
-                        let r = open_location_reader(&epg)?;
+                        let r = open_location_reader(&epg, MAX_XMLTV_BYTES)?;
                         let _ = idb.import_xmltv_atomic(sid, r)?;
                     }
                     Ok(format!("Автообновление завершено (каналов: {count})"))
-                })();
+                }))
+                .unwrap_or_else(|_| Err("Внутренняя ошибка при автообновлении".to_string()));
                 if let Err(ref e) = res {
                     logger::log_error(&format!("Auto-refresh failed: {e}"));
                 }
@@ -1458,8 +1473,11 @@ impl IptiviApp {
         }
         let wid = self.x11_surface.as_ref().map(|s| s.window_id());
         if let Some(old) = self.mpv.take() {
-            old.shutdown();
-            match MpvEngine::new(wid, hwdec, old.timeshift_max_mb()) {
+            // The old engine must be completely gone before a new one draws into the same window.
+            old.stop_and_wait();
+            let timeshift_mb = old.timeshift_max_mb();
+            drop(old);
+            match MpvEngine::new(wid, hwdec, timeshift_mb) {
                 Ok(engine) => {
                     engine.set_volume(self.volume);
                     if self.muted {
@@ -1815,10 +1833,34 @@ pub(crate) fn release_free_memory() {
 
 /// Opens a file or http(s) URL. Network errors are retried a few times; a download
 /// may last as long as it keeps making progress (no total time limit, only a stall limit).
-pub(crate) fn open_location_reader(loc: &str) -> Result<Box<dyn BufRead + Send>, String> {
+/// Most bytes (after gzip) read from one playlist / guide source. Real lists are tens of MB;
+/// the limits keep a broken or hostile source from filling memory or the disk.
+pub(crate) const MAX_M3U_BYTES: u64 = 128 * 1024 * 1024;
+pub(crate) const MAX_XMLTV_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Fails (does not just end) when more than `left` bytes are read: a cut-off list must never
+/// be taken for a smaller complete one.
+struct LimitedRead<R> {
+    inner: R,
+    left: u64,
+}
+
+impl<R: Read> Read for LimitedRead<R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(out)?;
+        if n as u64 > self.left {
+            return Err(std::io::Error::other("источник слишком большой"));
+        }
+        self.left -= n as u64;
+        Ok(n)
+    }
+}
+
+pub(crate) fn open_location_reader(loc: &str, max_bytes: u64) -> Result<Box<dyn BufRead + Send>, String> {
     let raw_reader: Box<dyn Read + Send> =
         if loc.starts_with("http://") || loc.starts_with("https://") {
             let agent: ureq::Agent = ureq::Agent::config_builder()
+                .tls_config(crate::net::tls())
                 .timeout_connect(Some(Duration::from_secs(15)))
                 .timeout_recv_response(Some(Duration::from_secs(30)))
                 .timeout_per_read(Some(Duration::from_secs(20)))
@@ -1853,13 +1895,17 @@ pub(crate) fn open_location_reader(loc: &str) -> Result<Box<dyn BufRead + Send>,
         .unwrap_or(false)
         || loc.ends_with(".gz");
 
+    // The limit counts what is read AFTER unpacking, so a small gzip bomb is stopped too.
     if is_gzip {
         Ok(Box::new(BufReader::with_capacity(
             64 * 1024,
-            GzDecoder::new(buf),
+            LimitedRead { inner: GzDecoder::new(buf), left: max_bytes },
         )))
     } else {
-        Ok(Box::new(buf))
+        Ok(Box::new(BufReader::with_capacity(
+            64 * 1024,
+            LimitedRead { inner: buf, left: max_bytes },
+        )))
     }
 }
 
@@ -4667,6 +4713,16 @@ fn subtitle_fallback(status: &str, group: &str, name: &str) -> String {
 
 #[cfg(test)]
 mod app_tests {
+    #[test]
+    fn source_limit_fails_instead_of_cutting() {
+        use std::io::Read;
+        let mut r = super::LimitedRead { inner: std::io::repeat(b'a'), left: 1000 };
+        let mut sink = Vec::new();
+        let err = r.read_to_end(&mut sink).unwrap_err();
+        assert!(err.to_string().contains("слишком большой"));
+        assert!(sink.len() <= 1000);
+    }
+
 
     use super::{est_lines, pct_encode, seek_amounts, subtitle_fallback, SeekState};
 

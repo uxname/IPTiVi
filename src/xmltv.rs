@@ -187,9 +187,10 @@ pub fn parse_xmltv_time(s: &str) -> Option<i64> {
     if trimmed.len() < 14 {
         return None;
     }
-    let dt_part = &trimmed[..14];
+    // `get` instead of slicing: a multi-byte character at byte 14 must give None, not a panic.
+    let dt_part = trimmed.get(..14)?;
     let naive = NaiveDateTime::parse_from_str(dt_part, "%Y%m%d%H%M%S").ok()?;
-    let rest = trimmed[14..].trim();
+    let rest = trimmed.get(14..)?.trim();
     if rest.is_empty() {
         return Some(naive.and_utc().timestamp());
     }
@@ -256,5 +257,11 @@ mod tests {
         assert_eq!(items[0].channel_tvg_id, "ch1");
         assert_eq!(items[0].title, "Новости");
         assert_eq!(items[0].end_ts - items[0].start_ts, 3600);
+    }
+
+    #[test]
+    fn time_with_multibyte_char_at_byte_14_is_none_not_a_panic() {
+        assert_eq!(parse_xmltv_time("2026120712000Ж"), None);
+        assert!(parse_xmltv_time("20261207120000 Ж").is_some());
     }
 }

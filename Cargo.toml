@@ -9,7 +9,7 @@ gpui_platform = { package = "gpui_ce_platform", version = "0.3.0", features = ["
 libmpv2 = "7.0.1"
 rusqlite = "0.43.0"
 quick-xml = "0.42.0"
-ureq = "3"
+ureq = { version = "3", features = ["platform-verifier"] }
 chrono = "0.4"
 x11rb = { version = "0.13", features = ["shape", "xfixes"] }
 raw-window-handle = "0.6"

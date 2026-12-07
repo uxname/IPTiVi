@@ -16,7 +16,9 @@ get() { # file url
   if grep -q " $1\$" "$T/SHA256SUMS"; then
     (cd $T && grep " $1\$" SHA256SUMS | sha256sum -c -) || { echo "CHECKSUM MISMATCH: $1" >&2; exit 1; }
   else
-    (cd $T && sha256sum "$1" >> SHA256SUMS); echo "first download of $1: checksum recorded"
+    # A tool without a recorded checksum is never trusted silently: add the line by hand after
+    # comparing it with the checksum on the project's release page.
+    echo "NO RECORDED CHECKSUM for $1: $(cd $T && sha256sum "$1")" >&2; exit 1
   fi
 }
 get $LD https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage

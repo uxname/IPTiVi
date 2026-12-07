@@ -1,6 +1,6 @@
 # Debian 12 build image: the binary links glibc 2.36, so the AppImage runs on glibc >= 2.36
 # (Debian 12+, Ubuntu 24.04+).
-FROM rust:bookworm
+FROM rust:bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85
 RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config cmake clang libclang-dev \
     libmpv-dev libx11-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \

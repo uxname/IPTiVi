@@ -7,6 +7,46 @@ pub struct M3uHeader {
     pub epg_url: Option<String>,
 }
 
+/// Longest line the parser looks at. Real entries are a few hundred bytes; a source that never
+/// ends a line must not make the program hold the whole body in memory.
+const MAX_LINE_BYTES: u64 = 64 * 1024;
+
+/// Reads one line of at most `MAX_LINE_BYTES`; the rest of a longer line is thrown away and the
+/// line is returned empty (it is skipped like a comment).
+fn read_line_capped<R: BufRead>(reader: &mut R, line: &mut String) -> std::io::Result<usize> {
+    use std::io::Read;
+    let n = reader.by_ref().take(MAX_LINE_BYTES).read_line(line)?;
+    if n as u64 >= MAX_LINE_BYTES && !line.ends_with('\n') {
+        loop {
+            let (used, done) = {
+                let buf = reader.fill_buf()?;
+                if buf.is_empty() {
+                    break;
+                }
+                match buf.iter().position(|&b| b == b'\n') {
+                    Some(i) => (i + 1, true),
+                    None => (buf.len(), false),
+                }
+            };
+            reader.consume(used);
+            if done {
+                break;
+            }
+        }
+        line.clear();
+    }
+    Ok(n)
+}
+
+/// A guide address from the header is accepted only as a plain http(s) address: the playlist is
+/// not trusted to name a local file, a device or any other scheme.
+fn plain_http_url(s: &str) -> Option<String> {
+    let ok = (s.starts_with("http://") || s.starts_with("https://"))
+        && s.len() <= 2000
+        && !s.chars().any(|c| c.is_whitespace() || c.is_control());
+    ok.then(|| s.to_string())
+}
+
 /// Streams an M3U/M3U8 file line by line without loading the whole file into RAM,
 /// invoking `on_channel` for every parsed channel entry.
 pub fn parse_m3u_stream<R: BufRead, F>(mut reader: R, mut on_channel: F) -> Result<M3uHeader, String>
@@ -21,8 +61,7 @@ where
 
     loop {
         line.clear();
-        let bytes = reader
-            .read_line(&mut line)
+        let bytes = read_line_capped(&mut reader, &mut line)
             .map_err(|e| format!("M3U read error: {e}"))?;
         if bytes == 0 {
             break;
@@ -36,6 +75,7 @@ where
         if trimmed.starts_with("#EXTM3U") {
             if let Some(epg) = extract_attr(trimmed, "url-tvg")
                 .or_else(|| extract_attr(trimmed, "x-tvg-url"))
+                .and_then(|u| plain_http_url(u.trim()))
             {
                 header.epg_url = Some(epg);
             }
@@ -188,5 +228,23 @@ http://stream.example.com/2/index.m3u8
         assert_eq!(channels[0].tvg_shift_hours, 3);
         assert_eq!(channels[1].name, "Кино ТВ");
         assert_eq!(channels[1].group_title, "Кино, сериалы");
+    }
+
+    #[test]
+    fn endless_line_is_skipped_and_header_url_must_be_http() {
+        let mut data = String::from("#EXTM3U url-tvg=\"file:///etc/passwd\"\n");
+        data.push_str(&"a".repeat(200_000));
+        data.push_str("\n#EXTINF:-1,One\nhttp://x/1\n");
+        let mut names = Vec::new();
+        let h = parse_m3u_stream(std::io::Cursor::new(data), |c| {
+            names.push(c.name);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(h.epg_url, None);
+        assert_eq!(names, vec!["One".to_string()]);
+        assert!(super::plain_http_url("https://tv.example/epg.xml.gz").is_some());
+        assert!(super::plain_http_url("/dev/zero").is_none());
+        assert!(super::plain_http_url("http://a b").is_none());
     }
 }
