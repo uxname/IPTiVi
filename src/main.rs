@@ -172,6 +172,18 @@ fn main() {
         let bounds = Bounds::centered(None, Size::new(px(win_w), px(win_h)), cx);
         let db_clone = Arc::clone(&db);
         let guard_clone = Arc::clone(&guard_holder);
+        // Closing the window must end the program (it used to stay alive in the terminal until Ctrl+C).
+        cx.on_window_closed(|cx, _window_id| {
+            if cx.windows().is_empty() {
+                cx.quit();
+                // Safety net: if some cleanup hangs, the process still ends within seconds.
+                std::thread::spawn(|| {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    std::process::exit(0);
+                });
+            }
+        })
+        .detach();
         cx.open_window(
             WindowOptions {
                 titlebar: Some(gpui::TitlebarOptions {
