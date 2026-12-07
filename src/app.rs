@@ -2065,9 +2065,16 @@ impl IptiviApp {
                                         let is_sel = this.selected_channel_id == Some(ch_id);
                                         let (now_p, _, pct) = this.current_and_next(ch);
                                         let has_epg = now_p.is_some();
+                                        // The "has an archive" mark lives in the second line so the channel's
+                                        // name keeps the whole first line.
                                         let subtitle = now_p
                                             .map(|p| p.title.clone())
                                             .unwrap_or_else(|| ch.group_title.clone());
+                                        let subtitle = if ch.has_archive() {
+                                            format!("Архив · {subtitle}")
+                                        } else {
+                                            subtitle
+                                        };
                                         let initials = this
                                             .cached_initials
                                             .get(idx)
@@ -2079,7 +2086,6 @@ impl IptiviApp {
                                             this.logo_cache.cached_path(&ch.tvg_logo)
                                         };
                                         let badge_bg = channel_badge_color(&ch.name);
-                                        let has_arch = ch.catchup != CatchupType::None || ch.catchup_days > 0;
                                         let fill_w = (pct as f32 / 100.0).clamp(0.03, 1.0);
 
                                         div()
@@ -2171,19 +2177,6 @@ impl IptiviApp {
                                                                             })
                                                                             .child(ch.name.clone()),
                                                                     )
-                                                                    .when(has_arch, |d| {
-                                                                        d.child(
-                                                                            div()
-                                                                                .flex_shrink_0()
-                                                                                .px_1p5()
-                                                                                .py_0p5()
-                                                                                .rounded_full()
-                                                                                .bg(rgb(0x064E3B))
-                                                                                .text_xs()
-                                                                                .text_color(rgb(0x34D399))
-                                                                                .child("Архив"),
-                                                                        )
-                                                                    }),
                                                             )
                                                             .child(
                                                                 div()
@@ -4493,6 +4486,11 @@ fn format_signed_delta(delta_secs: i64) -> String {
     } else {
         format!("{sign}{s}с")
     }
+}
+
+/// The name a list gets when nobody typed one (used by the console import too).
+pub(crate) fn default_catalog_name(loc: &str) -> String {
+    catalog_view::catalog_name_from_location(loc)
 }
 
 /// Percent-encodes a value for a web address (a password with `&`, `#` or `%` must not break the link).

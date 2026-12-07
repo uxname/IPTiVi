@@ -90,7 +90,7 @@ fn main() {
         let mut db = db;
         let reader = app::open_location_reader(m3u_loc).expect("Failed to open M3U");
         let sid = db
-            .upsert_source("Playlist", m3u_loc, "", now_ts)
+            .upsert_source(&app::default_catalog_name(m3u_loc), m3u_loc, "", now_ts)
             .expect("Failed to upsert source");
         let (ch_count, epg_url) = db
             .import_m3u_atomic(sid, reader)
