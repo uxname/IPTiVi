@@ -393,7 +393,11 @@ impl IptiviApp {
                                             .min_w_0()
                                             .text_lg()
                                             .text_color(if shown { rgb(0xF8FAFC) } else { rgb(0xC0C8D2) })
-                                            .child(gname.clone()),
+                                            .child({
+                                                // Providers send "новости": show it with a capital letter.
+                                                let mut cs = gname.chars();
+                                                cs.next().map(|f| f.to_uppercase().collect::<String>() + cs.as_str()).unwrap_or_default()
+                                            }),
                                     )
                                     .child(
                                         div()
