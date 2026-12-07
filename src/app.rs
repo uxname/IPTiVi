@@ -2637,6 +2637,7 @@ impl IptiviApp {
             win_w - sidebar_w - video_w - 56.0 * k - 2.0
         };
         let has_buttons = can_restart || show_live;
+        let desc_total = est_lines(prog.description.chars().count(), 8.8 * k, text_w);
         let desc_lines = if expanded {
             if self.last_win_h >= 700.0 { 4 } else { 2 }
         } else {
@@ -2646,10 +2647,12 @@ impl IptiviApp {
                 + note.as_ref().map_or(0.0, |n| est_lines(n.chars().count(), 7.7 * k, text_w) as f32 * 23.0 * k + 6.0 * k)
                 + if has_buttons { 50.0 * k } else { 0.0 };
             let inner_h = video_h - 56.0 * k - 2.0;
-            (((inner_h - used) / (26.0 * k)).floor().max(0.0) as usize).min(4)
+            let fit = |h: f32| ((h / (26.0 * k)).floor().max(0.0) as usize).min(4);
+            let all = fit(inner_h - used);
+            // A longer text also needs the row with "Читать полностью".
+            if desc_total > all { fit(inner_h - used - 34.0 * k) } else { all }
         };
-        let desc_more = !prog.description.is_empty()
-            && est_lines(prog.description.chars().count(), 8.8 * k, text_w) > desc_lines;
+        let desc_more = desc_total > desc_lines;
         let prog_id = prog.id;
         let desc_open = self.epg_desc_open == Some(prog_id);
         card.child(
@@ -2670,26 +2673,6 @@ impl IptiviApp {
                         .text_color(rgb(CAPTION))
                         .child(format!("{} мин", ((p_end - p_start) / 60).max(1))),
                 )
-                .when(desc_more || desc_open, |d| {
-                    d.child(div().flex_1()).child(
-                        div()
-                            .flex_shrink_0()
-                            .px_2()
-                            .py_1()
-                            .rounded_lg()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgb(0x1E293B)))
-                            .whitespace_nowrap()
-                            .text_base()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(0x38BDF8))
-                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                                this.toggle_epg_description(prog_id);
-                                cx.notify();
-                            }))
-                            .child(if desc_open { "Свернуть" } else { "Читать полностью ›" }),
-                    )
-                }),
         )
         .child(
             div()
@@ -2717,6 +2700,29 @@ impl IptiviApp {
                         }))
                     })
                     .child(desc),
+            )
+        })
+        // Its own row under the text: a time row is too narrow for it on a big screen.
+        .when(desc_more || desc_open, |d| {
+            d.child(
+                div().flex_shrink_0().flex().child(
+                    div()
+                        .ml(self.u(-8.0))
+                        .px_2()
+                        .py_0p5()
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(0x1E293B)))
+                        .whitespace_nowrap()
+                        .text_base()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(0x38BDF8))
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+                            this.toggle_epg_description(prog_id);
+                            cx.notify();
+                        }))
+                        .child(if desc_open { "Свернуть описание" } else { "Читать полностью ›" }),
+                ),
             )
         })
         // Keeps the note and the buttons at the bottom of the card.
