@@ -193,21 +193,22 @@ pub fn times_words(n: usize) -> String {
     format!("{n} {}", plural(n, "раз", "раза", "раз"))
 }
 
-/// Tile grid of the home screen: (columns, tile width) for a window width. Tiles are 260-340 px
-/// wide and fill the row exactly; 96 px go to side margins and the scroll bar, 24 px to the
-/// room for the lifted tile.
+/// Tile grid of the home screen: (columns, tile width) for a window width at interface scale `k`.
+/// All sizes below are for k = 1 and grow with k, so a 1920x1080 window (k = 1.5) looks like a
+/// 1280x720 one, only bigger. Tiles are 260-340 px wide (times k) and fill the row; 96 px go to
+/// side margins and the scroll bar, 24 px to the room for the lifted tile.
 pub const GRID_GAP: f32 = 24.0;
 const GRID_SIDE: f32 = 96.0 + 24.0 + 52.0;
 
-pub fn grid_layout(win_w: f32) -> (usize, f32) {
-    let width = (win_w - GRID_SIDE).max(260.0);
+pub fn grid_layout(win_w: f32, k: f32) -> (usize, f32) {
+    let width = (win_w / k - GRID_SIDE).max(260.0);
     let mut cols = (((width + GRID_GAP) / (260.0 + GRID_GAP)).floor() as usize).max(1);
     let tile = |c: usize| (width - (c - 1) as f32 * GRID_GAP) / c as f32;
     // fewer columns would make tiles too wide: take one more if tiles stay wide enough
     if tile(cols) > 340.0 && tile(cols + 1) >= 260.0 {
         cols += 1;
     }
-    (cols, tile(cols).min(340.0))
+    (cols, tile(cols).min(340.0) * k)
 }
 
 /// Kind of a home shelf: every kind has its own tile shape (tvOS: the shape tells the section).
@@ -221,32 +222,38 @@ pub enum Shelf {
     Facts,
 }
 
+/// Height of the "continue" poster in a low window (below 640 px): lower than a plain tile, so
+/// the next shelf peeks out on the first screen.
+pub const LOW_POSTER_H: f32 = 160.0;
+
 /// Tiles of a shelf: (tiles per line, tile width, tile height) for a grid of `cols` columns of
-/// `tile_w`. Every shape fills the same row width as the plain grid.
-pub fn shelf_layout(kind: Shelf, cols: usize, tile_w: f32) -> (usize, f32, f32) {
+/// `tile_w` (already scaled by `k`). Every shape fills the same row width as the plain grid.
+/// `low`: the window is low, the poster shrinks.
+pub fn shelf_layout(kind: Shelf, cols: usize, tile_w: f32, k: f32, low: bool) -> (usize, f32, f32) {
     let cols = cols.max(1);
-    let row_w = cols as f32 * tile_w + (cols - 1) as f32 * GRID_GAP;
-    let fill = |n: usize| (row_w - (n - 1) as f32 * GRID_GAP) / n as f32;
-    let double = 2.0 * tile_w + GRID_GAP;
+    let gap = GRID_GAP * k;
+    let row_w = cols as f32 * tile_w + (cols - 1) as f32 * gap;
+    let fill = |n: usize| (row_w - (n - 1) as f32 * gap) / n as f32;
+    let double = 2.0 * tile_w + gap;
     match kind {
         // a wide "poster", about two plain tiles
         Shelf::Resume => {
             let n = (cols / 2).max(1);
-            (n, fill(n).min(double), 200.0)
+            (n, fill(n).min(double), if low { LOW_POSTER_H } else { 200.0 } * k)
         }
-        Shelf::Favorites | Shelf::New => (cols, tile_w, 200.0),
+        Shelf::Favorites | Shelf::New => (cols, tile_w, 200.0 * k),
         // wider and lower than a plain tile
         Shelf::Typical => {
             let n = (cols * 2 / 3).max(1);
-            (n, fill(n), 170.0)
+            (n, fill(n), 170.0 * k)
         }
         // small squares, about 200 px
         Shelf::Frequent => {
-            let n = (((row_w + GRID_GAP) / (200.0 + GRID_GAP)).floor() as usize).max(cols);
+            let n = (((row_w + gap) / (200.0 * k + gap)).floor() as usize).max(cols);
             let w = fill(n);
-            (n, w, w.max(200.0))
+            (n, w, w.max(200.0 * k))
         }
-        Shelf::Facts => (1, row_w.min(double), 170.0),
+        Shelf::Facts => (1, row_w.min(double), 170.0 * k),
     }
 }
 
@@ -387,33 +394,53 @@ mod tests {
         assert!(facts(&[], now, tz, &name, 0, 0).is_empty());
     }
 
+    const SCALES: [(f32, f32); 4] = [(960.0, 540.0), (1280.0, 720.0), (1600.0, 900.0), (1920.0, 1080.0)];
+    fn k_of(h: f32) -> f32 {
+        (h / 720.0).clamp(1.0, 1.5)
+    }
+
     #[test]
     fn grid_fills_width() {
-        for w in [800.0f32, 1000.0, 1280.0, 1600.0, 1920.0, 2560.0] {
-            let (cols, t) = grid_layout(w);
-            assert!((260.0..=340.0).contains(&t), "{w}: {t}");
-            let used = cols as f32 * t + (cols - 1) as f32 * GRID_GAP + GRID_SIDE;
-            assert!(used <= w + 0.01, "{w}");
+        for k in [1.0f32, 1.25, 1.5] {
+            for w in [800.0f32, 1000.0, 1280.0, 1600.0, 1920.0, 2560.0] {
+                let (cols, t) = grid_layout(w, k);
+                assert!((260.0 * k - 0.01..=340.0 * k + 0.01).contains(&t), "{w} {k}: {t}");
+                let used = cols as f32 * t + (cols - 1) as f32 * GRID_GAP * k + GRID_SIDE * k;
+                assert!(used <= w.max(GRID_SIDE * k + 260.0 * k) + 0.01, "{w} {k}");
+            }
         }
-        assert_eq!(grid_layout(100.0).0, 1);
+        assert_eq!(grid_layout(100.0, 1.0).0, 1);
+        // 1920x1080 looks like 1280x720, only bigger
+        let (c720, t720) = grid_layout(1280.0, 1.0);
+        let (c1080, t1080) = grid_layout(1920.0, 1.5);
+        assert_eq!(c720, c1080);
+        assert!((t1080 - t720 * 1.5).abs() < 0.01);
     }
 
     #[test]
     fn shelves_fill_the_same_width() {
-        for w in [960.0f32, 1280.0, 1920.0] {
-            let (cols, t) = grid_layout(w);
-            let row_w = cols as f32 * t + (cols - 1) as f32 * GRID_GAP;
-            for k in [Shelf::Resume, Shelf::Favorites, Shelf::Typical, Shelf::Frequent, Shelf::New, Shelf::Facts] {
-                let (n, tw, th) = shelf_layout(k, cols, t);
+        for (w, h) in SCALES {
+            let k = k_of(h);
+            let low = h < 640.0;
+            let (cols, t) = grid_layout(w, k);
+            let row_w = cols as f32 * t + (cols - 1) as f32 * GRID_GAP * k;
+            assert!(row_w + GRID_SIDE * k <= w + 0.01, "{w}");
+            for s in [Shelf::Resume, Shelf::Favorites, Shelf::Typical, Shelf::Frequent, Shelf::New, Shelf::Facts] {
+                let (n, tw, th) = shelf_layout(s, cols, t, k, low);
                 assert!(n >= 1 && th > 0.0);
-                assert!(n as f32 * tw + (n - 1) as f32 * GRID_GAP <= row_w + 0.01, "{w} {k:?}");
+                assert!(n as f32 * tw + (n - 1) as f32 * GRID_GAP * k <= row_w + 0.01, "{w} {s:?}");
             }
             // the poster is wider than a plain tile, the squares are smaller and more per line
-            assert!(shelf_layout(Shelf::Resume, cols, t).1 > t * 1.5);
-            let (fn_, fw, fh) = shelf_layout(Shelf::Frequent, cols, t);
+            assert!(shelf_layout(Shelf::Resume, cols, t, k, low).1 > t * 1.5);
+            let (fn_, fw, fh) = shelf_layout(Shelf::Frequent, cols, t, k, low);
             assert!(fn_ > cols && fw < t && fh >= fw);
-            assert!(shelf_layout(Shelf::Typical, cols, t).1 > t);
+            assert!(shelf_layout(Shelf::Typical, cols, t, k, low).1 > t);
+            // heights grow with the scale
+            assert_eq!(shelf_layout(Shelf::Favorites, cols, t, k, low).2, 200.0 * k);
         }
+        // a low window gets a poster lower than a plain tile
+        let (cols, t) = grid_layout(960.0, 1.0);
+        assert!(shelf_layout(Shelf::Resume, cols, t, 1.0, true).2 < shelf_layout(Shelf::Favorites, cols, t, 1.0, true).2);
     }
 
     #[test]
