@@ -45,6 +45,9 @@ exec "$HERE/usr/bin/iptivi" "$@"
 EOF
 chmod +x $A/AppRun
 
+echo "== self-test of the player (libmpv accepts our options)"
+$A/AppRun --selftest-player
+
 echo "== system libraries still needed (not bundled):"
 for f in $A/usr/bin/iptivi $A/usr/lib/*.so*; do LD_LIBRARY_PATH=$A/usr/lib ldd "$f" 2>/dev/null; done \
   | awk '/=>/ && $3 !~ /^\/tmp/ {print $1}' | sort -u

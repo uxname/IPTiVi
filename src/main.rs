@@ -55,6 +55,19 @@ fn main() {
     logger::init();
 
     let args: Vec<String> = std::env::args().collect();
+    // Packaging check: the bundled libmpv must accept every option the program sets (no window needed).
+    if args.get(1).map(String::as_str) == Some("--selftest-player") {
+        for hwdec in ["auto-copy", "no"] {
+            match player::MpvEngine::new(None, hwdec, 64) {
+                Ok(_) => println!("player init ok (hwdec={hwdec})"),
+                Err(e) => {
+                    eprintln!("player init FAILED (hwdec={hwdec}): {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        return;
+    }
     let is_cli_import = args.len() >= 3 && args[1] == "--import";
 
     let single_guard = if !is_cli_import {
