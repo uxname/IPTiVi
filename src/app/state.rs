@@ -159,6 +159,8 @@ impl IptiviApp {
             live_latency: 40,
             live_anchor: None,
             live_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            live_mark: None,
+            live_button_seen: seek::LiveButton::Hidden,
             live_anchor_slot: Arc::new(Mutex::new(None)),
             big_time_until: 0,
             big_time_shown: false,
@@ -444,6 +446,7 @@ impl IptiviApp {
                     }
 
                     let reserve_changed = app.poll_reserve();
+                    let live_changed = app.refresh_live_mark();
                     let playing_seekable = app.is_playing_archive
                         && app.mpv.as_ref().map(|m| m.playback_progress().1 > 1.0).unwrap_or(false);
                     if imported
@@ -458,6 +461,7 @@ impl IptiviApp {
                         || num_committed
                         || stream_changed
                         || reserve_changed
+                        || live_changed
                         || playing_seekable
                         || ticks.is_multiple_of(20)
                     {

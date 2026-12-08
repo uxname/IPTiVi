@@ -159,7 +159,8 @@ impl IptiviApp {
                 None
             }
         });
-        let can_return_live = self.is_playing_archive || self.paused;
+        let behind = self.behind_live_secs();
+        let live_state = seek::live_button(selected.is_some(), behind);
         let (back_n, forward_n) = self.current_seek_amounts();
         let (can_back, can_forward) = (back_n.is_some(), forward_n.is_some());
         let _ = has_arch;
@@ -170,14 +171,13 @@ impl IptiviApp {
                 fullscreen_chip: self.fullscreen,
                 other_chip: show_other,
                 prev_chip: self.prev_channel_id.is_some(),
-                live_chip: can_return_live,
+                live: live_state,
                 fav_button: selected.is_some(),
                 can_back,
                 can_forward,
             },
         );
         let compact = !layout.guide_label;
-        let selected_id = selected.map(|c| c.id);
         // Fixed geometry so cursor X maps 1:1 to timeline & floating tooltip
         // Left: px_4 (16) + badge (92) + gap_2 (8) + left_time (72) + gap_2 (8) = 196
         // Right: gap_2 (8) + right_time (122) + px_4 (16) = 146
@@ -462,14 +462,12 @@ impl IptiviApp {
                                     }),
                                 ))
                             })
-                            .when(layout.live_chip, |d| {
-                                d.child(self.chip_btn(
-                                    "В прямой эфир",
-                                    true,
-                                    cx.listener(move |t, _, _, cx| {
-                                        if let Some(id) = selected_id {
-                                            t.tune_channel_by_id(id);
-                                        }
+                            .when(layout.live != LiveButton::Hidden, |d| {
+                                d.child(self.live_chip(
+                                    layout.live,
+                                    layout.live_short,
+                                    cx.listener(|t, _, _, cx| {
+                                        t.go_live();
                                         cx.notify();
                                     }),
                                 ))
@@ -691,6 +689,48 @@ impl IptiviApp {
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, handler)
             .child(label)
+    }
+
+    /// The live button. It keeps its place: a calm grey "В эфире" while live (not pressable), a bright
+    /// "К эфиру" when the viewer is behind the live edge (one press goes back to live).
+    fn live_chip(
+        &self,
+        state: LiveButton,
+        short: bool,
+        handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
+        let behind = state == LiveButton::Behind;
+        let base = div()
+            .h(self.u(46.0))
+            .min_w(self.u(46.0))
+            .px(if short { self.u(12.0) } else { self.u(16.0) })
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .whitespace_nowrap()
+            .text_base()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .bg(if behind { rgb(0x059669) } else { rgb(0x161E2E) })
+            .border_1()
+            .border_color(if behind { rgb(0x34D399) } else { rgb(0x232E42) })
+            .text_color(if behind { rgb(0xF8FAFC) } else { rgb(0x94A3B8) })
+            .child(svg().data(icons::LIVE_DOT).size(self.u(18.0)).text_color(if behind {
+                rgb(0xF8FAFC)
+            } else {
+                rgb(0x34D399)
+            }))
+            .when(!short, |d| {
+                d.child(if behind { "К эфиру" } else { "В эфире" })
+            });
+        if behind {
+            base.hover(|s| s.bg(rgb(0x10B981)))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, handler)
+        } else {
+            base
+        }
     }
 
     /// Rewind/forward button with a word on it, so nobody has to guess what the arrow does.

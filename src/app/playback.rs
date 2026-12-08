@@ -19,6 +19,7 @@ impl IptiviApp {
         self.paused = false;
         self.pause_started_ts = None;
         self.paused_at_wall = None;
+        self.live_mark = None;
         self.is_playing_archive = false;
         self.archive_start_ts = None;
         self.archive_ctx = None;
@@ -70,6 +71,8 @@ impl IptiviApp {
         };
         let now = Self::now_ts();
         if !self.paused {
+            // From now on the live edge runs away from the picture: the "to live" button needs this.
+            self.mark_leaving_live();
             // Remember which moment of the broadcast was on screen: a long pause is continued from it.
             self.pause_started_ts = Some(now);
             self.paused_at_wall = Some(if self.is_playing_archive {
@@ -131,6 +134,11 @@ impl IptiviApp {
             paused: self.paused,
             has_archive: ch.has_archive(),
             behind_live: wall.map(|w| self.live_picture_wall(now) - w),
+            behind_buffer: if self.is_playing_archive {
+                None
+            } else {
+                self.behind_live_secs()
+            },
             retention_left: match (wall, ch.catchup_days) {
                 (Some(w), d) if d > 0 => Some(w - (now - i64::from(d) * 86_400)),
                 _ => None,
@@ -139,5 +147,70 @@ impl IptiviApp {
             buffer_forward: range.map(|r| r.1),
         };
         seek_amounts(&state, 15)
+    }
+
+    /// The viewer leaves the live edge now (a pause, a rewind in the buffer): remember where the picture is.
+    pub(super) fn mark_leaving_live(&mut self) {
+        if self.is_playing_archive || self.live_mark.is_some() {
+            return;
+        }
+        if let Some(m) = &self.mpv {
+            self.live_mark = Some((m.playback_progress().0, std::time::Instant::now()));
+        }
+    }
+
+    /// Seconds the live edge is ahead of the picture, from the mark (0 when the viewer is at the edge).
+    fn live_mark_lag(&self) -> f64 {
+        match (&self.live_mark, &self.mpv) {
+            (Some((pos0, t0)), Some(m)) => {
+                seek::lag_from_mark(*pos0, t0.elapsed().as_secs_f64(), m.playback_progress().0).max(0.0)
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// One answer to "is the viewer behind the live edge, and by how much": a recording, the reserve,
+    /// a pause or a rewind in the buffer. `None` = live.
+    pub(super) fn behind_live_secs(&self) -> Option<i64> {
+        let now = Self::now_ts();
+        seek::behind_live(&seek::LagInputs {
+            archive: self.is_playing_archive,
+            archive_lag: self
+                .archive_wall_pos()
+                .map(|w| (self.live_picture_wall(now) - w).max(0)),
+            reserve_lag: self.reserve_lag_secs(),
+            mark_lag: self.live_mark_lag(),
+        })
+    }
+
+    /// Every tick: forget the mark once the picture has caught up with the edge (so a later rewind is
+    /// measured from a fresh mark); true when the live button changed its look.
+    pub(super) fn refresh_live_mark(&mut self) -> bool {
+        if let (Some((pos0, t0)), Some(m)) = (&self.live_mark, &self.mpv)
+            && seek::lag_from_mark(*pos0, t0.elapsed().as_secs_f64(), m.playback_progress().0) <= 0.5
+            && !self.paused
+        {
+            self.live_mark = None;
+        }
+        let now = seek::live_button(self.selected_channel_id.is_some(), self.behind_live_secs());
+        let changed = now != self.live_button_seen;
+        self.live_button_seen = now;
+        changed
+    }
+
+    /// "К эфиру": back to the live picture in one step (key E / End, the button in the bar).
+    pub(super) fn go_live(&mut self) {
+        let Some(id) = self.selected_channel_id else {
+            return;
+        };
+        if self.behind_live_secs().is_none() {
+            self.show_hint("Вы уже смотрите прямой эфир");
+            return;
+        }
+        let reserve = self.reserve_active();
+        self.tune_channel_by_id(id);
+        if reserve {
+            self.show_hint("Запас начнёт копиться заново");
+        }
     }
 }

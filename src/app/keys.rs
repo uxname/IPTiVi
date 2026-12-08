@@ -192,6 +192,7 @@ impl IptiviApp {
             "i" => self.toggle_osd(),
             "m" => self.toggle_mute(),
             "r" => self.reserve_toggle_temp(),
+            "e" | "end" => self.go_live(),
             "/" => {
                 self.focus_input(FocusedInput::Search);
             }
