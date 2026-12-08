@@ -805,8 +805,6 @@ fn channel_initials(name: &str) -> String {
     }
 }
 
-impl IptiviApp {}
-
 /// Rough number of wrapped lines for `chars` letters of about `char_px` width in a `width` px box
 /// (a little extra for words that do not fit at a line end).
 fn est_lines(chars: usize, char_px: f32, width: f32) -> usize {
