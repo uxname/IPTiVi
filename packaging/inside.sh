@@ -38,7 +38,7 @@ for l in libasound.so.2 libjack.so.0 libpipewire-0.3.so.0 libfribidi.so.0 libhar
   FORCE="$FORCE -l $(ldconfig -p | awk -v n=$l '$1==n{print $NF; exit}')"
 done
 $T/$LD --appdir $A -e /cache/target/release/iptivi \
-  -d packaging/iptivi.desktop -i packaging/iptivi.svg $EX $FORCE
+  -d packaging/iptivi.desktop -i packaging/iptivi.png $EX $FORCE
 # PipeWire (audio) looks for its plugins at a path built into the library, which differs between
 # distributions: ship them and point the library at them (see AppRun).
 L=/usr/lib/x86_64-linux-gnu

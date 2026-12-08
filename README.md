@@ -1,4 +1,8 @@
-# IPTiVi
+<p align="center">
+  <img src="assets/logo.png" alt="IPTiVi logo" width="160">
+</p>
+
+<h1 align="center">IPTiVi</h1>
 
 [![CI](https://github.com/uxname/IPTiVi/actions/workflows/ci.yml/badge.svg)](https://github.com/uxname/IPTiVi/actions/workflows/ci.yml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
