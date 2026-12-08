@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-08
+
+### Changed
+- One colour, one meaning on the player bar: live is sky blue (the "К эфиру" button, the ЭФИР badge, the timeline),
+  the archive is green, favourites are gold. Pause no longer turns the play button amber (the icon and the ПАУЗА badge
+  say it). The badge fills are darker, so the white text reaches 5:1 or better (it was 3.2–4.1:1).
+- The "Избранное" button in the bar looks like its neighbours; only its star shows the state. Home shelves share one
+  neutral panel instead of tinted ones.
+- The logo is shown once, at the top of the left rail; headers show only the screen title and the clock. The rail is
+  8 px wider, so "Избранное" no longer touches the edges of its highlight.
+- Header buttons and the catalog chip have a visible border; the clear (×) button in the search field, the scroll
+  track and the expandable programme description react to the pointer.
+- The search scope toggle reads as an action: "Искать только в: …" / "Искать везде"; "Очистить" next to a field is
+  "Очистить поле". While the reserve fills, the strip above the bar no longer repeats the counter shown in the picture.
+
+### Fixed
+- "Очистить историю просмотров" erased the data at once. The first press now asks "Нажмите ещё раз, чтобы очистить".
+- "Вы отстаёте от эфира на меньше минуты" is now "…меньше чем на минуту"; "..." became "…" in the search hint and in
+  the status messages; a number and its unit ("12 мин") no longer break across two lines.
+- The search hint was too dim on the dark field (4.06:1); it now reaches 7:1.
+
 ## [0.2.1] - 2026-12-08
 
 ### Added
