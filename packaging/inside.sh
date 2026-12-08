@@ -49,6 +49,8 @@ rm -f $A/AppRun
 cat > $A/AppRun <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
+# Programs we start (file manager) get the environment from before this script: see src/extproc.rs.
+export IPTIVI_APPDIR="$HERE" IPTIVI_ORIG_LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
 # No trailing colon: an empty element would make the loader search the current directory.
 export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export SPA_PLUGIN_DIR="$HERE/usr/lib/spa-0.2" PIPEWIRE_MODULE_DIR="$HERE/usr/lib/pipewire-0.3"

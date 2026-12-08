@@ -145,34 +145,44 @@ impl IptiviApp {
 
     /// Picks up the finished report (called every tick). True when the card must be redrawn.
     pub(super) fn poll_report(&mut self) -> bool {
-        let done = self.report_slot.lock().ok().and_then(|mut s| s.take());
-        match done {
-            Some(r) => {
-                self.report_result = Some(r);
-                true
-            }
-            None => false,
+        let opened = self.open_slot.lock().ok().and_then(|mut s| s.take());
+        let mut changed = opened.is_some();
+        if opened.is_some() {
+            self.open_note = opened;
         }
+        if let Some(r) = self.report_slot.lock().ok().and_then(|mut s| s.take()) {
+            self.report_result = Some(r);
+            self.open_note = None;
+            changed = true;
+        }
+        changed
     }
 
     /// Opens the folder of the saved file in the file manager (if the system has one).
     fn open_report_folder(&mut self) {
         let Some(Ok(path)) = &self.report_result else { return };
-        let Some(dir) = path.parent() else { return };
-        match std::process::Command::new("xdg-open")
-            .arg(dir)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(mut child) => {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
+        let Some(dir) = path.parent().map(PathBuf::from) else {
+            return;
+        };
+        self.open_note = Some((true, "Открываем папку…".to_string()));
+        let slot = Arc::clone(&self.open_slot);
+        std::thread::spawn(move || {
+            let note = if crate::extproc::open_path(&dir) {
+                (true, "Папка открыта".to_string())
+            } else {
+                crate::logger::log_warn("Could not open the report folder with any opener");
+                (
+                    false,
+                    format!(
+                        "Не удалось открыть папку. Откройте папку «Документы» вручную: {}",
+                        dir.display()
+                    ),
+                )
+            };
+            if let Ok(mut s) = slot.lock() {
+                *s = Some(note);
             }
-            Err(_) => self.report_result = Some(Err("Не удалось открыть папку: откройте её вручную".to_string())),
-        }
+        });
     }
 
     /// The part of the "Помощь" card with the button and its answer.
@@ -236,6 +246,16 @@ impl IptiviApp {
                         )),
                 ),
                 Err(e) => d.child(div().w_full().min_w_0().text_lg().text_color(rgb(0xFCA5A5)).child(e)),
+            })
+            .when_some(self.open_note.clone(), |d, (ok, text)| {
+                d.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_lg()
+                        .text_color(if ok { rgb(0x6EE7B7) } else { rgb(0xFCA5A5) })
+                        .child(text),
+                )
             })
     }
 }

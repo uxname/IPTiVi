@@ -212,6 +212,8 @@ impl IptiviApp {
             report_slot: Arc::new(Mutex::new(None)),
             report_busy: Arc::new(AtomicBool::new(false)),
             report_result: None,
+            open_slot: Arc::new(Mutex::new(None)),
+            open_note: None,
             phone_setup: None,
             phone_qr: None,
             phone_error: None,

@@ -1,6 +1,7 @@
 mod app;
 mod catchup;
 mod db;
+mod extproc;
 mod home;
 mod housekeeping;
 mod icons;

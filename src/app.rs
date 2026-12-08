@@ -252,6 +252,9 @@ pub struct IptiviApp {
     report_slot: Arc<Mutex<Option<report_view::ReportResult>>>,
     report_busy: Arc<AtomicBool>,
     report_result: Option<report_view::ReportResult>,
+    /// "Open folder" runs in a thread too: (worked, words for the settings card).
+    open_slot: Arc<Mutex<Option<(bool, String)>>>,
+    open_note: Option<(bool, String)>,
     phone_setup: Option<crate::phone_setup::PhoneSetup>,
     phone_qr: Option<phone_view::QrGrid>,
     phone_error: Option<String>,
