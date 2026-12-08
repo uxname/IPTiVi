@@ -154,11 +154,24 @@ impl IptiviApp {
                 None
             }
         });
-        let compact = win_w < 900.0;
         let can_return_live = self.is_playing_archive || self.paused;
         let (back_n, forward_n) = self.current_seek_amounts();
         let (can_back, can_forward) = (back_n.is_some(), forward_n.is_some());
         let _ = has_arch;
+        let show_other = self.last_reconnecting || self.slow_wait();
+        let layout = BarLayout::for_width(
+            win_w / self.ui_k,
+            &BarWants {
+                fullscreen_chip: self.fullscreen,
+                other_chip: show_other,
+                prev_chip: self.prev_channel_id.is_some(),
+                live_chip: can_return_live,
+                fav_button: selected.is_some(),
+                can_back,
+                can_forward,
+            },
+        );
+        let compact = !layout.guide_label;
         let selected_id = selected.map(|c| c.id);
         // Fixed geometry so cursor X maps 1:1 to timeline & floating tooltip
         // Left: px_4 (16) + badge (92) + gap_2 (8) + left_time (72) + gap_2 (8) = 196
@@ -410,7 +423,7 @@ impl IptiviApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .when(self.fullscreen, |d| {
+                            .when(layout.fullscreen_chip, |d| {
                                 d.child(self.chip_btn(
                                     "Свернуть окно",
                                     false,
@@ -422,7 +435,7 @@ impl IptiviApp {
                                     }),
                                 ))
                             })
-                            .when((self.last_reconnecting || self.slow_wait()) && win_w >= 1100.0, |d| {
+                            .when(layout.other_chip, |d| {
                                 d.child(self.chip_btn(
                                     "Другой канал",
                                     true,
@@ -432,7 +445,7 @@ impl IptiviApp {
                                     }),
                                 ))
                             })
-                            .when(self.prev_channel_id.is_some() && win_w >= 1100.0, |d| {
+                            .when(layout.prev_chip, |d| {
                                 d.child(self.chip_btn(
                                     "Прошлый канал",
                                     false,
@@ -444,7 +457,7 @@ impl IptiviApp {
                                     }),
                                 ))
                             })
-                            .when(can_return_live, |d| {
+                            .when(layout.live_chip, |d| {
                                 d.child(self.chip_btn(
                                     "В прямой эфир",
                                     true,
@@ -468,11 +481,11 @@ impl IptiviApp {
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .when(can_back, |d| {
+                                    .when(layout.can_back, |d| {
                                         let n = back_n.unwrap_or(15);
                                         d.child(self.seek_btn(
                                             icons::REWIND_15,
-                                            if compact {
+                                            if !layout.seek_labels {
                                                 String::new()
                                             } else {
                                                 format!("Назад {n} с")
@@ -509,11 +522,11 @@ impl IptiviApp {
                                                     .text_color(rgb(0xFFFFFF)),
                                             ),
                                     )
-                                    .when(can_forward, |d| {
+                                    .when(layout.can_forward, |d| {
                                         let n = forward_n.unwrap_or(15);
                                         d.child(self.seek_btn(
                                             icons::FORWARD_15,
-                                            if compact {
+                                            if !layout.seek_labels {
                                                 String::new()
                                             } else {
                                                 format!("Вперёд {n} с")
@@ -526,8 +539,8 @@ impl IptiviApp {
                                         ))
                                     }),
                             )
-                            .child(self.volume_control(win_w / self.ui_k >= 1200.0, cx))
-                            .when(selected.is_some(), |d| {
+                            .child(self.volume_control(layout.volume_steps, cx))
+                            .when(layout.fav_button, |d| {
                                 // Star: gold when the channel is in the favourites; the word only in a wide window.
                                 let fav = selected.map(|c| c.is_favorite).unwrap_or(false);
                                 d.child(
@@ -559,7 +572,7 @@ impl IptiviApp {
                                                 .size(self.u(22.0))
                                                 .text_color(if fav { rgb(0xFBBF24) } else { rgb(0xCBD5E1) }),
                                         )
-                                        .when(win_w >= 1200.0, |d| {
+                                        .when(layout.fav_label, |d| {
                                             d.child(
                                                 div()
                                                     .text_base()

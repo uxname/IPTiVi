@@ -1,4 +1,5 @@
 mod archive;
+mod bar_layout;
 mod bottom_bar;
 mod captions;
 mod catalog_view;
@@ -19,6 +20,7 @@ pub(crate) use import::{MAX_M3U_BYTES, MAX_XMLTV_BYTES, open_location_reader};
 mod seek;
 mod settings_view;
 mod sidebar;
+use bar_layout::{BarLayout, BarWants};
 use seek::{SeekState, format_signed_delta, seek_amounts};
 mod textfield;
 mod volume;
