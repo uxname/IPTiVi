@@ -1,0 +1,32 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  appimage:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the GitHub Release; the only secret used is the automatic GITHUB_TOKEN
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the AppImage (Debian 12 container, see packaging/README.md)
+        run: packaging/build-appimage.sh
+      - name: Checksums
+        working-directory: packaging/out
+        run: |
+          ls -l
+          sha256sum -c ./*.AppImage.sha256
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          notes=".github/release-notes/${TAG}.md"
+          [ -f "$notes" ] || { echo "Missing $notes" >&2; exit 1; }
+          gh release create "$TAG" packaging/out/iptivi-*.AppImage packaging/out/iptivi-*.AppImage.sha256 \
+            --title "IPTiVi ${TAG#v}" --notes-file "$notes" --verify-tag

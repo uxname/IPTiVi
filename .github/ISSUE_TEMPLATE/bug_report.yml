@@ -1,0 +1,39 @@
+name: Bug report
+description: Something does not work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste real provider links, playlists, passwords or unedited logs.** They contain secret keys.
+        Replace addresses with `example.com`. Screenshots must not show real channel lists you do not want to publish.
+  - type: input
+    id: version
+    attributes:
+      label: IPTiVi version
+      description: The file name of the AppImage, e.g. iptivi-0.1.0-abcdef0-x86_64.AppImage
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Distribution and version, desktop or window manager, X11 or XWayland, video card
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened and what did you expect
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: textarea
+    id: log
+    attributes:
+      label: Log (edited)
+      description: "~/.local/share/iptivi/logs/iptivi.log. The program already hides link paths, but check it before pasting."
+      render: text
