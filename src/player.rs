@@ -317,6 +317,11 @@ impl MpvEngine {
             init.set_option("demuxer-max-bytes", fwd)?;
             init.set_option("demuxer-max-back-bytes", back)?;
             init.set_option("network-timeout", 10.0)?;
+            // Measurements without a screen or sound card (tests, packaging checks).
+            if std::env::var_os("IPTIVI_HEADLESS").is_some() {
+                init.set_option("vo", "null")?;
+                init.set_option("ao", "null")?;
+            }
             if let Some(w) = wid {
                 init.set_option("wid", w)?;
             }
@@ -444,6 +449,10 @@ impl MpvEngine {
                 .set_property("demuxer-max-back-bytes", format!("{}MiB", cap_mb / 2).as_str());
         } else {
             self.pause_cap_bytes.store(0, Ordering::SeqCst);
+            // Measured: with the disk cache left on, every packet watched after the pause is appended
+            // to the file too (it only grows, ~2 GB an hour at 5 Mbit/s). Off: what the pause stored
+            // is still played, the file stops growing; it is closed at the next channel change or stop.
+            let _ = self.mpv.set_property("cache-on-disk", "no");
             let _ = self.mpv.set_property("demuxer-max-bytes", self.normal_buffers.0);
             let _ = self.mpv.set_property("demuxer-max-back-bytes", self.normal_buffers.1);
         }
@@ -739,3 +748,6 @@ mod tests {
         assert!(super::escape_ass(&"x".repeat(1000)).chars().count() <= 300);
     }
 }
+
+#[cfg(test)]
+mod measure;
