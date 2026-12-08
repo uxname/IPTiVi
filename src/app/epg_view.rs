@@ -152,7 +152,7 @@ impl IptiviApp {
                     .text_base()
                     .text_color(rgb(CAPTION))
                     .when(desc_more, |d| {
-                        d.cursor_pointer().on_mouse_down(
+                        d.cursor_pointer().hover(|s| s.text_color(rgb(0xF8FAFC))).on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
                                 this.toggle_epg_description(prog_id);

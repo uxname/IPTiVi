@@ -133,6 +133,7 @@ impl IptiviApp {
             .flex_shrink_0()
             .flex()
             .justify_center()
+            .hover(|s| s.bg(rgb(0x161D29)))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,

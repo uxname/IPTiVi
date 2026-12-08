@@ -189,6 +189,7 @@ impl IptiviApp {
                                             .h(self.u(22.0))
                                             .rounded_full()
                                             .bg(rgb(0x1E293B))
+                                            .hover(|s| s.bg(rgb(0x334155)))
                                             .flex()
                                             .items_center()
                                             .justify_center()

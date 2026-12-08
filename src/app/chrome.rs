@@ -100,7 +100,8 @@ impl IptiviApp {
             .gap_3()
             .bg(rgb(0x1B2434))
             .border_1()
-            .border_color(rgb(0x334155))
+            .border_color(rgb(0x475569))
+            .hover(|s| s.bg(rgb(0x273244)))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -152,6 +153,8 @@ impl IptiviApp {
             .rounded_full()
             .whitespace_nowrap()
             .bg(rgb(0x1B2434))
+            .border_1()
+            .border_color(rgb(0x475569))
             .hover(|s| s.bg(rgb(0x273244)))
             .text_base()
             .font_weight(gpui::FontWeight::SEMIBOLD)
