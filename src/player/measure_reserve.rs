@@ -94,7 +94,7 @@ fn measure_reserve() {
     while t0.elapsed().as_secs() < dur {
         std::thread::sleep(Duration::from_secs(1));
         tick += 1;
-        if tick % 5 == 0 {
+        if tick.is_multiple_of(5) {
             row(&e, &phase, t0);
             if phase == "cutappend" {
                 println!(
