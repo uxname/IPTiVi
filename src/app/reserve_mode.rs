@@ -254,9 +254,7 @@ impl IptiviApp {
         let goal = self.reserve_depth(self.reserve_effective_minutes()).secs.max(1);
         let left = goal.saturating_sub(secs);
         format!(
-            "Копим запас · {} из {} — подождите около {}",
-            reserve::clock(secs),
-            reserve::clock(goal),
+            "Копим запас — подождите около {}",
             if left < 60 {
                 "минуты".to_string()
             } else {

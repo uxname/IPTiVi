@@ -259,7 +259,7 @@ impl IptiviApp {
                         }),
                     ))
                     .child(big_btn(
-                        "Очистить",
+                        "Очистить поле",
                         false,
                         cx.listener(move |this, _, _, cx| {
                             this.focus_input(w4.clone());

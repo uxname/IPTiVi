@@ -77,8 +77,8 @@ fn plural(n: i64, one: &'static str, few: &'static str, many: &'static str) -> &
 pub fn duration_words(secs: i64) -> String {
     let mins = (secs.max(0) + 30) / 60;
     let (h, m) = (mins / 60, mins % 60);
-    let hours = format!("{h} {}", plural(h, "час", "часа", "часов"));
-    let minutes = format!("{m} {}", plural(m, "минуту", "минуты", "минут"));
+    let hours = format!("{h}\u{a0}{}", plural(h, "час", "часа", "часов"));
+    let minutes = format!("{m}\u{a0}{}", plural(m, "минуту", "минуты", "минут"));
     match (h, m) {
         (0, 0) => "меньше минуты".to_string(),
         (0, _) => minutes,
@@ -89,6 +89,10 @@ pub fn duration_words(secs: i64) -> String {
 
 /// The big sentence shown while watching a recording.
 pub fn lag_sentence(secs: i64) -> String {
+    // "на меньше минуты" is not Russian: this case needs its own wording.
+    if (secs.max(0) + 30) / 60 == 0 {
+        return "Вы отстаёте от эфира меньше чем на минуту".to_string();
+    }
     format!("Вы отстаёте от эфира на {}", duration_words(secs))
 }
 
@@ -204,9 +208,9 @@ pub fn left_words(secs: i64) -> String {
     let mins = (secs.max(0) + 59) / 60;
     match (mins / 60, mins % 60) {
         (0, 0) => "Почти закончилась".to_string(),
-        (0, m) => format!("Осталось {m} мин"),
-        (h, 0) => format!("Осталось {h} ч"),
-        (h, m) => format!("Осталось {h} ч {m} мин"),
+        (0, m) => format!("Осталось {m}\u{a0}мин"),
+        (h, 0) => format!("Осталось {h}\u{a0}ч"),
+        (h, m) => format!("Осталось {h}\u{a0}ч {m}\u{a0}мин"),
     }
 }
 
@@ -379,16 +383,18 @@ mod tests {
     #[test]
     fn russian_wording() {
         assert_eq!(duration_words(0), "меньше минуты");
-        assert_eq!(duration_words(60), "1 минуту");
-        assert_eq!(duration_words(12 * 60), "12 минут");
-        assert_eq!(duration_words(22 * 60), "22 минуты");
-        assert_eq!(duration_words(11 * 60), "11 минут");
-        assert_eq!(duration_words(3600), "1 час");
-        assert_eq!(duration_words(3600 + 5 * 60), "1 час 5 минут");
-        assert_eq!(duration_words(2 * 3600 + 60), "2 часа 1 минуту");
-        assert_eq!(left_words(38 * 60), "Осталось 38 мин");
-        assert_eq!(left_words(65 * 60), "Осталось 1 ч 5 мин");
-        assert_eq!(left_words(10), "Осталось 1 мин");
+        assert_eq!(duration_words(60), "1\u{a0}минуту");
+        assert_eq!(duration_words(12 * 60), "12\u{a0}минут");
+        assert_eq!(duration_words(22 * 60), "22\u{a0}минуты");
+        assert_eq!(duration_words(11 * 60), "11\u{a0}минут");
+        assert_eq!(duration_words(3600), "1\u{a0}час");
+        assert_eq!(duration_words(3600 + 5 * 60), "1\u{a0}час 5\u{a0}минут");
+        assert_eq!(duration_words(2 * 3600 + 60), "2\u{a0}часа 1\u{a0}минуту");
+        assert_eq!(lag_sentence(20), "Вы отстаёте от эфира меньше чем на минуту");
+        assert_eq!(lag_sentence(12 * 60), "Вы отстаёте от эфира на 12\u{a0}минут");
+        assert_eq!(left_words(38 * 60), "Осталось 38\u{a0}мин");
+        assert_eq!(left_words(65 * 60), "Осталось 1\u{a0}ч 5\u{a0}мин");
+        assert_eq!(left_words(10), "Осталось 1\u{a0}мин");
         assert_eq!(left_words(0), "Почти закончилась");
         assert_eq!(times_words(1), "1 раз");
         assert_eq!(times_words(3), "3 раза");
@@ -408,8 +414,8 @@ mod tests {
         ];
         let f = facts(&log, now, tz, &name, 100, 40);
         let title = |t: &str| f.iter().find(|x| x.title == t).map(|x| x.body.clone());
-        assert_eq!(title("Сегодня").unwrap(), "Вы смотрели телевизор 30 минут");
-        assert!(title("За неделю").unwrap().contains("1 час"));
+        assert_eq!(title("Сегодня").unwrap(), "Вы смотрели телевизор 30\u{a0}минут");
+        assert!(title("За неделю").unwrap().contains("1\u{a0}час"));
         assert_eq!(title("Любимый канал недели").unwrap(), "name-a");
         assert_eq!(title("Любимое время").unwrap(), "Чаще всего вы смотрите вечером");
         assert_eq!(title("Серия").unwrap(), "3 дня подряд вы смотрите телевизор");

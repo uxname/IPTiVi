@@ -117,7 +117,7 @@ impl IptiviApp {
                     div()
                         .text_base()
                         .text_color(rgb(CAPTION))
-                        .child(format!("{} мин", ((p_end - p_start) / 60).max(1))),
+                        .child(format!("{}\u{a0}мин", ((p_end - p_start) / 60).max(1))),
                 )
                 // The full channel name (the list on the left may cut a long one).
                 .child(
@@ -581,7 +581,7 @@ impl IptiviApp {
                                                                     div()
                                                                         .text_sm()
                                                                         .text_color(rgb(CAPTION))
-                                                                        .child(format!("{dur_mins} мин")),
+                                                                        .child(format!("{dur_mins}\u{a0}мин")),
                                                                 )
                                                             }),
                                                     )

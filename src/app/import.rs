@@ -134,10 +134,10 @@ impl IptiviApp {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
-            self.status_msg = "Загрузка уже выполняется в фоне...".to_string();
+            self.status_msg = "Загрузка уже выполняется в фоне…".to_string();
             return;
         }
-        self.status_msg = "Идёт потоковая загрузка в фоне...".to_string();
+        self.status_msg = "Идёт потоковая загрузка в фоне…".to_string();
         self.import_started = Some(std::time::Instant::now());
         self.import_stage.store(0, Ordering::Relaxed);
         let stage = Arc::clone(&self.import_stage);

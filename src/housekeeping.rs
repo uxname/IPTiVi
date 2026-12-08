@@ -108,12 +108,12 @@ pub fn pause_left(cap_bytes: u64, used_bytes: u64, secs: f64) -> PauseLeft {
 pub fn duration_words(secs: u64) -> String {
     let m = secs.div_ceil(60).max(1);
     if m < 60 {
-        return format!("{m} мин");
+        return format!("{m}\u{a0}мин");
     }
     let m = m.div_ceil(5) * 5;
     match (m / 60, m % 60) {
-        (h, 0) => format!("{h} ч"),
-        (h, r) => format!("{h} ч {r} мин"),
+        (h, 0) => format!("{h}\u{a0}ч"),
+        (h, r) => format!("{h}\u{a0}ч {r}\u{a0}мин"),
     }
 }
 
@@ -182,9 +182,9 @@ mod tests {
 
     #[test]
     fn durations_are_said_in_plain_words() {
-        assert_eq!(duration_words(20), "1 мин");
-        assert_eq!(duration_words(600), "10 мин");
-        assert_eq!(duration_words(3600), "1 ч");
-        assert_eq!(duration_words(3600 + 14 * 60), "1 ч 15 мин");
+        assert_eq!(duration_words(20), "1\u{a0}мин");
+        assert_eq!(duration_words(600), "10\u{a0}мин");
+        assert_eq!(duration_words(3600), "1\u{a0}ч");
+        assert_eq!(duration_words(3600 + 14 * 60), "1\u{a0}ч 15\u{a0}мин");
     }
 }

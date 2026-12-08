@@ -254,7 +254,7 @@ impl IptiviApp {
                         .child(div().text_2xl().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(HINT)).child(url)),
                 )
                 .child(div().text_lg().text_color(if alive { rgb(HINT) } else { rgb(0xFCA5A5) }).child(if alive {
-                    format!("Код работает ещё {minutes_left} мин. Так можно добавить новый список или обновить старый.")
+                    format!("Код работает ещё {minutes_left}\u{a0}мин. Так можно добавить новый список или обновить старый.")
                 } else {
                     "Время вышло: код больше не работает.".to_string()
                 }))

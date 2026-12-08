@@ -177,7 +177,7 @@ impl IptiviApp {
                                         .cursor_text()
                                         .child(self.text_field(
                                             &FocusedInput::Search,
-                                            "Поиск канала...",
+                                            "Поиск канала…",
                                             rgb(0xF8FAFC),
                                             rgb(0x94A3B8),
                                         )),
@@ -283,9 +283,9 @@ impl IptiviApp {
                                 .when_some(scope_name, |d, name| {
                                     d.child(self.pill_btn(
                                         if everywhere {
-                                            format!("Только в: {name}")
+                                            format!("Искать только в: {name}")
                                         } else {
-                                            "Везде".to_string()
+                                            "Искать везде".to_string()
                                         },
                                         false,
                                         cx.listener(move |this, _, _, cx| {
