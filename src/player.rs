@@ -540,17 +540,27 @@ impl MpvEngine {
     /// up to three lines of text on it. The canvas is the video window in logical pixels, so one
     /// unit is one interface pixel and nothing is stretched. `bottom` keeps the text above the
     /// control bar when the bar is drawn over the picture (full screen).
+    /// Black bars (top, bottom) around the picture inside the video window, in pixels.
+    pub fn picture_margins(&self) -> (u32, u32) {
+        let get = |n: &str| self.mpv.get_property::<i64>(n).unwrap_or(0).max(0) as u32;
+        (get("osd-dimensions/mt"), get("osd-dimensions/mb"))
+    }
+
     pub fn show_captions(&self, w: u32, h: u32, bottom: u32, k: f32, lines: &[CaptionLine]) {
+        // The captions belong to the picture, not to the window: with black bars they would sit on black.
+        let (mt, mb) = self.picture_margins();
+        let bottom = bottom.max(mb);
         let (wf, hf) = (w.max(1) as f32, h.max(1) as f32);
+        let pic_h = (hf - mt as f32 - bottom as f32).max(hf * 0.3);
         let line_h: f32 = lines.iter().map(|l| l.size as f32 * 1.25).sum();
         // Gradient: 28 strips from the bottom edge up, fading out smoothly (ease-out curve).
-        let grad_h = (line_h + bottom as f32 + 60.0).min(hf * 0.5).max(hf * 0.22);
+        let grad_h = (line_h + 90.0 * k).min(pic_h * 0.6).max(pic_h * 0.3);
         let n = 28;
-        let top = hf - grad_h;
+        let top = hf - bottom as f32 - grad_h;
         let mut ass = format!("{{\\an7\\pos(0,{top:.0})\\bord0\\shad0\\1c&H000000&\\p1}}");
         for i in 0..n {
             let t = i as f32 / n as f32; // 0 = top of the gradient, 1 = bottom edge
-            let opacity = 0.72 * t * t * (3.0 - 2.0 * t);
+            let opacity = 0.85 * t * t * (3.0 - 2.0 * t);
             let alpha = ((1.0 - opacity) * 255.0).round() as u32;
             let (y0, y1) = (grad_h * t, grad_h * (i + 1) as f32 / n as f32);
             let (y0, y1) = (y0.round(), y1.round());

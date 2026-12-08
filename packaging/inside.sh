@@ -39,12 +39,19 @@ for l in libasound.so.2 libjack.so.0 libpipewire-0.3.so.0 libfribidi.so.0 libhar
 done
 $T/$LD --appdir $A -e /cache/target/release/iptivi \
   -d packaging/iptivi.desktop -i packaging/iptivi.svg $EX $FORCE
+# PipeWire (audio) looks for its plugins at a path built into the library, which differs between
+# distributions: ship them and point the library at them (see AppRun).
+L=/usr/lib/x86_64-linux-gnu
+mkdir -p $A/usr/lib/spa-0.2 $A/usr/lib/pipewire-0.3
+cp -a $L/spa-0.2/support $L/spa-0.2/audioconvert $L/spa-0.2/control $A/usr/lib/spa-0.2/
+cp -a $L/pipewire-0.3/. $A/usr/lib/pipewire-0.3/
 rm -f $A/AppRun
 cat > $A/AppRun <<'EOF'
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
 # No trailing colon: an empty element would make the loader search the current directory.
 export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export SPA_PLUGIN_DIR="$HERE/usr/lib/spa-0.2" PIPEWIRE_MODULE_DIR="$HERE/usr/lib/pipewire-0.3"
 exec "$HERE/usr/bin/iptivi" "$@"
 EOF
 chmod +x $A/AppRun
