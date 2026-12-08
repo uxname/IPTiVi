@@ -203,6 +203,8 @@ pub struct IptiviApp {
     cursor_hidden: bool,
     /// What the captions over the picture looked like when last sent (see `captions.rs`).
     caption_key: String,
+    /// Black bars around the picture (top, bottom) and when they were last asked of mpv.
+    caption_margins: ((u32, u32), std::time::Instant),
     /// The window is in front (the pointer may be hidden only then).
     window_active: bool,
     /// The provider's server did not answer the last check: no internet.
@@ -414,6 +416,7 @@ impl IptiviApp {
             intro_seen,
             cursor_hidden: false,
             caption_key: String::new(),
+            caption_margins: ((0, 0), std::time::Instant::now() - Duration::from_secs(5)),
             window_active: true,
             offline: false,
             net_probe: habits::new_probe(),

@@ -553,22 +553,13 @@ impl MpvEngine {
         let (wf, hf) = (w.max(1) as f32, h.max(1) as f32);
         let pic_h = (hf - mt as f32 - bottom as f32).max(hf * 0.3);
         let line_h: f32 = lines.iter().map(|l| l.size as f32 * 1.25).sum();
-        // Gradient: 28 strips from the bottom edge up, fading out smoothly (ease-out curve).
-        let grad_h = (line_h + 90.0 * k).min(pic_h * 0.6).max(pic_h * 0.3);
-        let n = 28;
-        let top = hf - bottom as f32 - grad_h;
-        let mut ass = format!("{{\\an7\\pos(0,{top:.0})\\bord0\\shad0\\1c&H000000&\\p1}}");
-        for i in 0..n {
-            let t = i as f32 / n as f32; // 0 = top of the gradient, 1 = bottom edge
-            let opacity = 0.85 * t * t * (3.0 - 2.0 * t);
-            let alpha = ((1.0 - opacity) * 255.0).round() as u32;
-            let (y0, y1) = (grad_h * t, grad_h * (i + 1) as f32 / n as f32);
-            let (y0, y1) = (y0.round(), y1.round());
-            ass.push_str(&format!(
-                "{{\\1a&H{alpha:02X}&}}m 0 {y0:.0} l {w} {y0:.0} l {w} {y1:.0} l 0 {y1:.0} ",
-            ));
-        }
-        ass.push_str("{\\p0}");
+        // A plain dark panel under the text, the full width of the picture: one event, drawn once.
+        let pad = 26.0 * k;
+        let panel_h = (line_h + 2.0 * pad).min(pic_h);
+        let top = hf - bottom as f32 - panel_h;
+        let ass = format!(
+            "{{\\an7\\pos(0,{top:.0})\\bord0\\shad0\\1c&H000000&\\1a&H26&\\p1}}m 0 0 l {w} 0 l {w} {panel_h:.0} l 0 {panel_h:.0}{{\\p0}}",
+        );
         let size = |id: &str, data: &str| {
             let _ = self
                 .mpv
@@ -599,7 +590,7 @@ impl MpvEngine {
         let y = hf - bottom as f32 - 22.0 * k;
         size(
             "4",
-            &format!("{{\\an1\\pos({left:.0},{y:.0})\\q2\\bord2\\3c&H000000&\\3a&H90&\\shad1\\4c&H000000&\\4a&H70&}}{text}"),
+            &format!("{{\\an1\\pos({left:.0},{y:.0})\\q2\\bord3\\3c&H000000&\\3a&H60&\\shad1\\4c&H000000&\\4a&H70&}}{text}"),
         );
     }
 

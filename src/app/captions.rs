@@ -76,7 +76,13 @@ impl IptiviApp {
         let bar = self.bar_h();
         // Full screen: the control bar covers the lower edge of the picture, the text stays above it.
         let (vh, bottom) = if self.fullscreen { (h.round() as u32, bar.round() as u32) } else { ((h - bar).max(1.0).round() as u32, 0) };
-        let margins = self.mpv.as_ref().map(|m| m.picture_margins());
+        // Asking mpv on every frame is needless: the bars change only when the picture does.
+        if self.caption_margins.1.elapsed() >= Duration::from_millis(500) {
+            if let Some(m) = &self.mpv {
+                self.caption_margins = (m.picture_margins(), std::time::Instant::now());
+            }
+        }
+        let margins = self.caption_margins.0;
         let key = format!("{vw}x{vh}/{bottom}/{margins:?}/{:.2}/{lines:?}", self.ui_k);
         if key == self.caption_key {
             return;
