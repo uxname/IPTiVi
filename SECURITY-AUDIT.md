@@ -43,4 +43,4 @@ covered: 6, candidate (with verified records): 8, blocked: 0, deferred: 0, plann
 Rejected claims (kept so they are not repeated): `iptivi/mpv-no-protocol-whitelist-hls-file-read` (the bundled libmpv 0.35.1 already blocks file:// segments), `cargo-lock:advisory-check-not-run` (a process step, not a vulnerability: run `cargo audit` before each release).
 
 ## 7. How to re-run
-Seed units with /tmp/sa/seed.py style ledger, run hunters per unit under `bwrap --unshare-all`, then `node validate-findings.cjs findings.json` and `node validate-coverage-ledger.cjs coverage-ledger.json`.
+Run `cargo audit` and `cargo deny check` before every release, rebuild the AppImage on a fresh Debian 12 image, and repeat a source review of the areas in section 3 after larger changes.
