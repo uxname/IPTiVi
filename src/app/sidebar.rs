@@ -7,9 +7,9 @@ impl IptiviApp {
         // Wide enough for the word "Настройки" under its icon (grows with the text).
         let rail_w = self.ui_k
             * if win_w >= 900.0 {
-                88.0
+                96.0
             } else if win_w >= 780.0 {
-                78.0
+                86.0
             } else {
                 66.0
             };
@@ -46,7 +46,7 @@ impl IptiviApp {
                     .flex_col()
                     .items_center()
                     .gap_2()
-                    .child(div().pb_2().child(self.brand(false)))
+                    .child(div().pb_2().child(self.brand()))
                     .child(self.rail_tab(
                         "Главная",
                         icons::HOME,

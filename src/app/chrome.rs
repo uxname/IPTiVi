@@ -59,9 +59,9 @@ impl IptiviApp {
             .into_any_element()
     }
 
-    /// App name and icon (top left on every screen).
-    pub(super) fn brand(&self, big: bool) -> gpui::AnyElement {
-        let (icon, text) = if big { (34.0, 30.0) } else { (22.0, 16.0) };
+    /// App name and icon: shown once, at the top of the left rail (HIG: no logo on every screen).
+    pub(super) fn brand(&self) -> gpui::AnyElement {
+        let (icon, text) = (22.0, 16.0);
         div()
             .flex()
             .flex_shrink_0()
@@ -195,8 +195,6 @@ impl IptiviApp {
                     .min_w_0()
                     .items_center()
                     .gap_6()
-                    .child(self.brand(true))
-                    .child(div().w(self.u(2.0)).h(self.u(34.0)).bg(rgb(0x273244)))
                     .child(
                         div()
                             .flex_shrink_0()
