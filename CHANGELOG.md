@@ -4,6 +4,21 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-12-08
+
+### Fixed
+- The bottom control row never runs past the window edge: labels and buttons are dropped in steps by priority
+  (play/pause, rewind, volume, programme and full screen always stay), for any window width.
+- Captions on the picture no longer cover the window all the time: they appear with the controls (mouse move,
+  key, channel change) and fade, as in full screen. They stay on screen only while paused or without a signal.
+- Pause without an archive: after resuming, the disk recording is switched off. Before, the pause file kept
+  growing (about 2 GB an hour at 5 Mbit/s) until the next channel change.
+
+### Changed
+- Source tree reorganised: `app.rs` split into screen modules (no file above ~1100 lines), `cargo fmt` and
+  `clippy -D warnings` are checked in CI, `CLAUDE.md` rewritten as a module map and development guide.
+- Dependencies: x11rb 0.14, dirs 7, qrcode 0.15; GitHub Actions: checkout v7.
+
 ## [0.1.0] - 2026-12-08
 
 First public release.
