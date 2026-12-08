@@ -251,6 +251,8 @@ pub struct IptiviApp {
     /// Catalog whose "delete" was pressed once (confirmed by a second press within 5 s).
     pending_delete: Option<(i64, i64)>,
     pending_delete_name: String,
+    /// Until when (unix seconds) a second press of "Очистить историю просмотров" counts as confirmed.
+    pending_clear_stats: Option<i64>,
     /// The first-run hint was shown and closed.
     intro_seen: bool,
     cursor_hidden: bool,

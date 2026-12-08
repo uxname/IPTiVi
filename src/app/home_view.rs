@@ -10,6 +10,8 @@ use chrono::Timelike;
 
 const ROW_LEN: usize = 10;
 const FAVORITES_LEN: usize = 14;
+/// How long the "press again to clear" question stays open.
+const CONFIRM_CLEAR_SECS: i64 = 5;
 /// Focused tile grows by this share of its size on every side (about 7 % in all: the tvOS lift).
 pub(super) const LIFT: f32 = 0.035;
 /// Room around a grid for the lifted tile and its shadow.
@@ -521,7 +523,18 @@ impl IptiviApp {
         }
     }
 
-    pub(super) fn clear_statistics(&mut self) {
+    /// First press asks "press again"; a second press within `CONFIRM_CLEAR_SECS` clears the history for good.
+    pub(super) fn request_clear_statistics(&mut self) {
+        let now = Self::now_ts();
+        if matches!(self.pending_clear_stats, Some(until) if until >= now) {
+            self.pending_clear_stats = None;
+            self.clear_statistics();
+        } else {
+            self.pending_clear_stats = Some(now + CONFIRM_CLEAR_SECS);
+        }
+    }
+
+    fn clear_statistics(&mut self) {
         if let Ok(g) = self.db.lock() {
             let _ = g.clear_watch_log();
         }
@@ -911,14 +924,24 @@ impl IptiviApp {
                 "Нужно для рядов выше. Хранится только на этом устройстве",
                 cx,
             ))
-            .child(div().pt_2().flex().child(big_btn(
-                "Очистить историю просмотров",
-                false,
-                cx.listener(|this, _, _, cx| {
-                    this.clear_statistics();
-                    cx.notify();
-                }),
-            )))
+            .child({
+                let confirm = matches!(self.pending_clear_stats, Some(until) if until >= Self::now_ts());
+                div().pt_2().flex().child(
+                    big_btn(
+                        if confirm {
+                            "Нажмите ещё раз, чтобы очистить"
+                        } else {
+                            "Очистить историю просмотров"
+                        },
+                        confirm,
+                        cx.listener(|this, _, _, cx| {
+                            this.request_clear_statistics();
+                            cx.notify();
+                        }),
+                    )
+                    .when(confirm, |b| b.bg(rgb(0xB91C1C)).hover(|s| s.bg(rgb(0xDC2626)))),
+                )
+            })
             .into_any_element()
     }
 }

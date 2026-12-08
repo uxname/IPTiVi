@@ -205,6 +205,7 @@ impl IptiviApp {
             import_manual: false,
             pending_delete: None,
             pending_delete_name: String::new(),
+            pending_clear_stats: None,
             intro_seen,
             cursor_hidden: false,
             caption_key: String::new(),
