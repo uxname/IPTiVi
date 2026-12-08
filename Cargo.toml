@@ -22,7 +22,7 @@ ureq = { version = "3", features = ["platform-verifier"] }
 chrono = "0.4"
 x11rb = { version = "0.13", features = ["shape", "xfixes"] }
 raw-window-handle = "0.6"
-dirs = "6"
+dirs = "7"
 libc = "0.2"
 image = "0.25"
 serde = { version = "1", features = ["derive"] }
