@@ -6,7 +6,6 @@ use std::collections::HashSet;
 pub enum GroupFilter {
     All,
     Favorites,
-    #[allow(dead_code)]
     Group(String),
 }
 
