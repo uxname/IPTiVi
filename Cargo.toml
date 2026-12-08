@@ -2,6 +2,15 @@
 name = "iptivi"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.96"
+description = "A calm IPTV player for Linux TVs: big interface, mouse and keyboard, archive and pause"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/uxname/IPTiVi"
+readme = "README.md"
+authors = ["uxname"]
+keywords = ["iptv", "player", "m3u", "mpv", "tv"]
+categories = ["multimedia::video", "gui"]
+publish = false
 
 [dependencies]
 gpui = { package = "gpui-ce", version = "0.3.0" }

@@ -1,8 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=TV
-Comment=IPTV
+Name=IPTiVi
+Comment=IPTV player for TVs: channels, programme guide, archive
+GenericName=IPTV player
+Keywords=IPTV;TV;M3U;Television;
 Exec=iptivi
 Icon=iptivi
-Categories=AudioVideo;Video;TV;
+Categories=AudioVideo;Video;TV;Player;
 Terminal=false

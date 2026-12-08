@@ -1,5 +1,30 @@
+# build output
 /target
-/.claude/
 /packaging/out/
 /packaging/tools/*
 !/packaging/tools/SHA256SUMS
+*.AppImage
+*.AppImage.sha256
+
+# personal data and secrets: never commit
+*.db
+*.db-*
+*.sqlite*
+*.log
+*.m3u
+*.m3u8
+*.xmltv
+.env
+.env.*
+*.pem
+*.key
+
+# tools and editors
+/.claude/
+.idea/
+.vscode/
+*.swp
+*~
+*.orig
+*.rej
+.DS_Store
