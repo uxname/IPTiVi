@@ -29,7 +29,7 @@ A=/tmp/AppDir; rm -rf $A
 # Libraries of the video card and of the desktop stay on the target system (drivers must match it).
 EX=""
 for l in 'libGL.so*' 'libGLX*' 'libGLdispatch*' 'libEGL*' 'libOpenGL*' 'libvulkan*' 'libdrm*' 'libgbm*' \
-         'libX11.so*' 'libX11-xcb*' 'libxcb.so*' 'libwayland-*' 'libxkbcommon*' 'libfontconfig*' 'libfreetype*' \
+         'libX11.so*' 'libX11-xcb*' 'libxcb.so*' 'libwayland-client*' 'libwayland-server*' 'libxkbcommon*' 'libfontconfig*' 'libfreetype*' \
          'libnvidia*' 'libcuda*'; do EX="$EX --exclude-library $l"; done
 # linuxdeploy's own exclude list would leave these on the system, but a bare TV system may lack
 # them and the program would not even start: bundle them explicitly.
