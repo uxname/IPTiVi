@@ -6,6 +6,13 @@ use super::*;
 use crate::housekeeping::{PauseLeft, duration_words};
 use crate::player::CaptionLine;
 
+/// Captions sit on the picture only while the controls are up (a movement, a key, a new channel,
+/// a rewind) and then fade away; they stay on screen in the two states where the words matter:
+/// the pause (how long it can last) and a stuck or lost stream. Same rule in a window and in full screen.
+fn captions_wanted(player_screen: bool, osd_visible: bool, paused: bool, trouble: bool) -> bool {
+    player_screen && (osd_visible || paused || trouble)
+}
+
 impl IptiviApp {
     /// The second line: the first thing out of the list that applies.
     fn caption_note(&self, ch: &Channel, next_p: Option<&EpgProgram>, now: i64) -> (String, bool) {
@@ -91,7 +98,12 @@ impl IptiviApp {
 
     /// Called on every draw: sends the captions to the player only when something changed.
     pub(super) fn sync_captions(&mut self, window: &Window) {
-        let show = self.active_view == ActiveView::Player && (!self.fullscreen || self.osd_visible);
+        let show = captions_wanted(
+            self.active_view == ActiveView::Player,
+            self.osd_visible,
+            self.paused,
+            self.last_reconnecting || self.slow_wait(),
+        );
         let lines = if show { self.caption_lines() } else { Vec::new() };
         let (w, h) = (
             f32::from(window.viewport_size().width),
@@ -125,5 +137,19 @@ impl IptiviApp {
             m.show_captions(geo, vw, vh, bottom, scale, self.ui_k, &lines);
         }
         self.caption_key = key;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::captions_wanted;
+
+    #[test]
+    fn captions_follow_the_controls_and_stay_for_pause_and_trouble() {
+        assert!(!captions_wanted(true, false, false, false)); // quiet picture: nothing on it
+        assert!(captions_wanted(true, true, false, false)); // the controls are up
+        assert!(captions_wanted(true, false, true, false)); // paused
+        assert!(captions_wanted(true, false, false, true)); // no connection / long wait
+        assert!(!captions_wanted(false, true, true, true)); // other screens never
     }
 }
