@@ -42,6 +42,12 @@ keyboard and simply watch. The interface is scaled for a 1080p TV, the wheel of 
 - Linux x86_64 with **X11 or XWayland** (native Wayland cannot embed the video).
 - AppImage: glibc ≥ 2.36 — Debian 12+, Ubuntu 24.04+ and newer. **Ubuntu 22.04 is not supported.**
 - System libraries for graphics and desktop (OpenGL/EGL, X11, xkbcommon, fontconfig, freetype) — present on any desktop system.
+  On a bare system (Debian/Ubuntu) install them once; they are checked on Debian 12 and Ubuntu 24.04:
+  ```sh
+  sudo apt install libfontconfig1 libfreetype6 libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 libxkbcommon-x11-0 \
+    libwayland-client0 libgl1 libegl1 libvulkan1 libdrm2 libgbm1
+  ```
+- There is no built-in updater: new versions are on the [Releases](https://github.com/uxname/IPTiVi/releases) page; replace the file by hand.
 
 ## Install (AppImage)
 

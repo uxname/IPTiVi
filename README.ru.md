@@ -39,6 +39,12 @@
 - Linux x86_64 с **X11 или XWayland** (на «чистом» Wayland видео встроить нельзя).
 - AppImage: glibc ≥ 2.36 — Debian 12 и новее, Ubuntu 24.04 и новее. **Ubuntu 22.04 не поддерживается.**
 - Системные библиотеки графики (OpenGL/EGL, X11, xkbcommon, fontconfig, freetype) — есть в любой графической системе.
+  На «голой» системе (Debian/Ubuntu) поставьте их один раз; проверено на Debian 12 и Ubuntu 24.04:
+  ```sh
+  sudo apt install libfontconfig1 libfreetype6 libx11-6 libx11-xcb1 libxcb1 libxkbcommon0 libxkbcommon-x11-0 \
+    libwayland-client0 libgl1 libegl1 libvulkan1 libdrm2 libgbm1
+  ```
+- Встроенного обновления нет: новые версии лежат на странице [Releases](https://github.com/uxname/IPTiVi/releases), файл заменяется вручную.
 
 ## Установка (AppImage)
 

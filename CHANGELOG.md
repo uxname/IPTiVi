@@ -4,6 +4,15 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - 2026-12-08
+
+### Fixed
+- AppImage: `libwayland-cursor` and `libwayland-egl` are bundled, so the program starts on a bare X11 system
+  that has none of the Wayland libraries (checked on Debian 12 and Ubuntu 24.04 containers).
+
+### Changed
+- README lists the system packages to install on a bare Debian/Ubuntu and says that there is no built-in updater.
+
 ## [0.1.1] - 2026-12-08
 
 ### Fixed
