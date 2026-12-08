@@ -281,6 +281,25 @@ pub struct PlaybackState {
     pub reconnecting: bool,
 }
 
+/// Keeps ffmpeg's own console output silent. libmpv routes ffmpeg messages through its own filter
+/// (`msg-level=all=error`), but when ANY libmpv instance is destroyed it puts ffmpeg's default stderr
+/// printer back, even if another instance is still alive (found: after a mode switch, or when a
+/// reconnect thread still holds the old engine). That printer shows every segment address of the stream,
+/// signature included, so a log pasted into a bug report would give the provider key away.
+/// `av_log_set_level(AV_LOG_QUIET)` survives instance destruction. Found by name at run time:
+/// no link-time dependence on libavutil, and nothing happens if the symbol is absent.
+fn silence_ffmpeg_console() {
+    const AV_LOG_QUIET: libc::c_int = -8;
+    // SAFETY: the symbol, when present, is libavutil's `void av_log_set_level(int)`.
+    unsafe {
+        let f = libc::dlsym(libc::RTLD_DEFAULT, c"av_log_set_level".as_ptr());
+        if !f.is_null() {
+            let set: extern "C" fn(libc::c_int) = std::mem::transmute(f);
+            set(AV_LOG_QUIET);
+        }
+    }
+}
+
 /// Thin, thread-safe wrapper around `libmpv2::Mpv` implementing:
 /// - `LC_NUMERIC="C"` initialization contract
 /// - Hardware decoding (`hwdec=auto-safe`)
@@ -396,6 +415,7 @@ impl MpvEngine {
             readahead_secs: mpv.get_property("demuxer-readahead-secs").ok(),
             pause_wait: mpv.get_property("cache-pause-wait").ok(),
         };
+        silence_ffmpeg_console();
 
         Ok(Self {
             mpv: Arc::new(mpv),
