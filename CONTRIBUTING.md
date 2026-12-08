@@ -17,9 +17,11 @@ Thank you for helping. Small, focused pull requests are easiest to review.
 ```sh
 cargo build            # needs libmpv-dev and X11 headers (package list: README.md)
 cargo test             # unit tests live next to the code (#[cfg(test)])
-cargo clippy           # no new warnings, please
-cargo fmt              # run it on the files you touch
+cargo fmt --check      # formatting (rustfmt.toml, max_width = 120); `cargo fmt` fixes it
+cargo clippy --all-targets -- -D warnings   # CI fails on any warning
 ```
+Hide the big formatting commit from `git blame`: `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
+Files stay under about 1000 lines: a new screen goes into its own file in `src/app/` (see the module map in [CLAUDE.md](CLAUDE.md)).
 Run one test: `cargo test <name>`. Run without a window: `cargo run -- --import <path or URL>`.
 
 ## Checking the interface
