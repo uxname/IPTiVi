@@ -76,14 +76,14 @@ impl IptiviApp {
         let bar = self.bar_h();
         // Full screen: the control bar covers the lower edge of the picture, the text stays above it.
         let (vh, bottom) = if self.fullscreen { (h.round() as u32, bar.round() as u32) } else { ((h - bar).max(1.0).round() as u32, 0) };
-        // Asking mpv on every frame is needless: the bars change only when the picture does.
+        // Asking mpv on every frame is needless: its picture changes rarely.
         if self.caption_margins.1.elapsed() >= Duration::from_millis(500) {
             if let Some(m) = &self.mpv {
-                self.caption_margins = (m.picture_margins(), std::time::Instant::now());
+                self.caption_margins = (m.osd_geometry(), std::time::Instant::now());
             }
         }
-        let margins = self.caption_margins.0;
-        let key = format!("{vw}x{vh}/{bottom}/{margins:?}/{:.2}/{lines:?}", self.ui_k);
+        let geo = self.caption_margins.0;
+        let key = format!("{vw}x{vh}/{bottom}/{geo:?}/{:.2}/{lines:?}", self.ui_k);
         if key == self.caption_key {
             return;
         }
@@ -91,7 +91,9 @@ impl IptiviApp {
         if lines.is_empty() {
             m.hide_captions();
         } else {
-            m.show_captions(vw, vh, bottom, self.ui_k, &lines);
+            // Interface pixels -> real pixels (differs from 1 on a scaled screen).
+            let scale = geo.map_or(1.0, |g| g[1] as f32 / vh as f32).clamp(0.5, 3.0);
+            m.show_captions(geo, vw, vh, bottom, scale, self.ui_k, &lines);
         }
         self.caption_key = key;
     }

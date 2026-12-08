@@ -540,25 +540,34 @@ impl MpvEngine {
     /// up to three lines of text on it. The canvas is the video window in logical pixels, so one
     /// unit is one interface pixel and nothing is stretched. `bottom` keeps the text above the
     /// control bar when the bar is drawn over the picture (full screen).
-    /// Black bars (top, bottom) around the picture inside the video window, in pixels.
-    pub fn picture_margins(&self) -> (u32, u32) {
-        let get = |n: &str| self.mpv.get_property::<i64>(n).unwrap_or(0).max(0) as u32;
-        (get("osd-dimensions/mt"), get("osd-dimensions/mb"))
+    /// What mpv itself says about its window: size and the black bars around the picture, in real
+    /// pixels (w, h, left, right, top, bottom). None until the first frame is shown.
+    pub fn osd_geometry(&self) -> Option<[u32; 6]> {
+        let get = |n: &str| self.mpv.get_property::<i64>(&format!("osd-dimensions/{n}")).unwrap_or(0).max(0) as u32;
+        let g = [get("w"), get("h"), get("ml"), get("mr"), get("mt"), get("mb")];
+        (g[0] > 0 && g[1] > 0 && g[2] + g[3] < g[0] && g[4] + g[5] < g[1]).then_some(g)
     }
 
-    pub fn show_captions(&self, w: u32, h: u32, bottom: u32, k: f32, lines: &[CaptionLine]) {
-        // The captions belong to the picture, not to the window: with black bars they would sit on black.
-        let (mt, mb) = self.picture_margins();
-        let bottom = bottom.max(mb);
-        let (wf, hf) = (w.max(1) as f32, h.max(1) as f32);
+    /// `w`,`h`: the video window as the interface sees it (used only before mpv reports its own
+    /// size). `scale` turns interface pixels into real ones. Everything is drawn in mpv's own
+    /// coordinates, so the panel sits exactly on the lower edge of the picture at any window size.
+    pub fn show_captions(&self, geo: Option<[u32; 6]>, w: u32, h: u32, bottom: u32, scale: f32, k: f32, lines: &[CaptionLine]) {
+        let [cw, ch, ml, mr, mt, mb] = geo.unwrap_or([w, h, 0, 0, 0, 0]);
+        let ke = if geo.is_some() { k * scale } else { k };
+        let (w, h) = (cw.max(1), ch.max(1));
+        let hf = h as f32;
+        // Full screen: the control bar covers the lower edge, the text stays above it.
+        let bottom = if geo.is_some() { (bottom as f32 * scale).round() as u32 } else { bottom }.max(mb);
+        let pic_w = (w - ml - mr).max(1) as f32;
         let pic_h = (hf - mt as f32 - bottom as f32).max(hf * 0.3);
-        let line_h: f32 = lines.iter().map(|l| l.size as f32 * 1.25).sum();
+        let line_h: f32 = lines.iter().map(|l| l.size as f32 * scale * 1.25).sum();
         // A plain dark panel under the text, the full width of the picture: one event, drawn once.
-        let pad = 26.0 * k;
+        let pad = 26.0 * ke;
         let panel_h = (line_h + 2.0 * pad).min(pic_h);
         let top = hf - bottom as f32 - panel_h;
         let ass = format!(
-            "{{\\an7\\pos(0,{top:.0})\\bord0\\shad0\\1c&H000000&\\1a&H26&\\p1}}m 0 0 l {w} 0 l {w} {panel_h:.0} l 0 {panel_h:.0}{{\\p0}}",
+            "{{\\an7\\pos({ml},{top:.0})\\bord0\\shad0\\1c&H000000&\\1a&H26&\\p1}}m 0 0 l {pw:.0} 0 l {pw:.0} {panel_h:.0} l 0 {panel_h:.0}{{\\p0}}",
+            pw = pic_w,
         );
         let size = |id: &str, data: &str| {
             let _ = self
@@ -567,10 +576,11 @@ impl MpvEngine {
         };
         size("3", &ass);
         // Text lines, bottom-left; each line is cut so that it does not run off the canvas.
-        let left = 32.0 * k;
+        let left = ml as f32 + 32.0 * ke;
         let mut text = String::new();
         for (i, l) in lines.iter().enumerate() {
-            let max_chars = (((wf - 2.0 * left) / (l.size as f32 * 0.47)) as usize).max(8);
+            let size = (l.size as f32 * scale).round().max(8.0);
+            let max_chars = (((pic_w - 64.0 * ke) / (size * 0.47)) as usize).max(8);
             let mut t: String = l.text.chars().take(max_chars).collect();
             if l.text.chars().count() > max_chars {
                 t.pop();
@@ -581,13 +591,13 @@ impl MpvEngine {
             }
             text.push_str(&format!(
                 "{{\\fs{}\\b{}\\c&H{}&}}{}",
-                l.size,
+                size as u32,
                 u8::from(l.bold),
                 l.color,
                 escape_ass(&t)
             ));
         }
-        let y = hf - bottom as f32 - 22.0 * k;
+        let y = hf - bottom as f32 - 22.0 * ke;
         size(
             "4",
             &format!("{{\\an1\\pos({left:.0},{y:.0})\\q2\\bord3\\3c&H000000&\\3a&H60&\\shad1\\4c&H000000&\\4a&H70&}}{text}"),
