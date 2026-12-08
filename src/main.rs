@@ -11,6 +11,7 @@ mod models;
 mod net;
 mod phone_setup;
 mod player;
+mod reserve;
 mod search;
 mod single_instance;
 mod textedit;
@@ -64,7 +65,16 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("--selftest-player") {
         for hwdec in ["auto-copy", "no"] {
             match player::MpvEngine::new(None, hwdec, 64) {
-                Ok(_) => println!("player init ok (hwdec={hwdec})"),
+                Ok(engine) => {
+                    println!("player init ok (hwdec={hwdec})");
+                    // Not an error: an old libmpv without them just keeps the small buffer.
+                    let missing = engine.missing_reserve_options();
+                    if missing.is_empty() {
+                        println!("reserve options ok (hwdec={hwdec})");
+                    } else {
+                        println!("reserve options missing: {missing:?}");
+                    }
+                }
                 Err(e) => {
                     eprintln!("player init FAILED (hwdec={hwdec}): {e}");
                     std::process::exit(1);
@@ -193,6 +203,8 @@ fn main() {
                 "player" => Some("player"),
                 "player-pause" => Some("player-pause"),
                 "player-full" => Some("player-full"),
+                // IPTIVI_RESERVE_STATE=fill|run|offer chooses what the reserve screen shows.
+                "player-reserve" => Some("player-reserve"),
                 _ => None,
             };
             i += 2;

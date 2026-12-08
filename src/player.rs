@@ -214,6 +214,66 @@ pub struct CaptionLine {
     pub bold: bool,
 }
 
+/// How the player buffers the stream. `Reserve` keeps `secs` seconds on disk behind the live edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    Normal,
+    Reserve { secs: u64 },
+}
+
+/// mpv's own values of the options the reserve profile changes, taken before it touches them.
+#[derive(Debug, Clone, Copy, Default)]
+struct Baseline {
+    cache_secs: Option<f64>,
+    readahead_secs: Option<f64>,
+    pause_wait: Option<f64>,
+}
+
+/// Puts one buffer profile into effect. Every option is tried alone: an older libmpv (the AppImage carries
+/// 0.35) may lack one, and that must never break playing.
+fn apply_profile(mpv: &Mpv, profile: Profile, normal: (&str, &str), base: Baseline, cap_bytes: u64) {
+    let set = |name: &str, value: &str| {
+        let _ = mpv.set_property(name, value);
+    };
+    let num = |name: &str, v: Option<f64>| {
+        if let Some(v) = v {
+            let _ = mpv.set_property(name, v);
+        }
+    };
+    match profile {
+        Profile::Normal => {
+            set("cache-on-disk", "no");
+            set("demuxer-max-bytes", normal.0);
+            set("demuxer-max-back-bytes", normal.1);
+            num("cache-secs", base.cache_secs);
+            num("demuxer-readahead-secs", base.readahead_secs);
+            num("cache-pause-wait", base.pause_wait);
+            set("cache-pause-initial", "no");
+            set("prefetch-playlist", "no");
+        }
+        Profile::Reserve { secs } => {
+            // Time bounds the reserve (cache-secs); the bytes only keep the files inside the disk allowance.
+            set("cache-on-disk", "yes");
+            set("demuxer-max-bytes", &(cap_bytes * 2 / 3).to_string());
+            set("demuxer-max-back-bytes", &(cap_bytes / 3).to_string());
+            set("cache-secs", &secs.to_string());
+            set("demuxer-readahead-secs", &secs.to_string());
+            set("cache-pause", "yes");
+            // First start and every refill after a dry reserve wait for the whole reserve / the shorter wait.
+            set("cache-pause-initial", "yes");
+            set("cache-pause-wait", &secs.to_string());
+            // The next stream (queued after an outage) is opened ahead, so the switch has no gap.
+            set("prefetch-playlist", "yes");
+        }
+    }
+}
+
+/// What the disk allows for the pause buffer and the reserve (see `housekeeping::pause_cap_mb`), in bytes.
+pub fn disk_cap_bytes(timeshift_max_mb: u32) -> u64 {
+    let free = crate::housekeeping::free_bytes(&crate::housekeeping::timeshift_dir());
+    u64::from(crate::housekeeping::pause_cap_mb(timeshift_max_mb, free)) * 1024 * 1024
+}
+
 /// Snapshot of playback state exposed to the UI.
 #[derive(Debug, Clone, Default)]
 pub struct PlaybackState {
@@ -238,6 +298,9 @@ pub struct MpvEngine {
     normal_buffers: (&'static str, &'static str),
     /// Size limit of the pause buffer in bytes (0 = not paused).
     pause_cap_bytes: Arc<AtomicU64>,
+    /// Buffering for live channels: the saved choice, put back after pauses and channel changes.
+    profile: Arc<std::sync::Mutex<Profile>>,
+    baseline: Baseline,
 }
 
 impl MpvEngine {
@@ -328,6 +391,11 @@ impl MpvEngine {
             Ok(())
         })
         .map_err(|e| format!("Failed to initialize libmpv: {e}"))?;
+        let baseline = Baseline {
+            cache_secs: mpv.get_property("cache-secs").ok(),
+            readahead_secs: mpv.get_property("demuxer-readahead-secs").ok(),
+            pause_wait: mpv.get_property("cache-pause-wait").ok(),
+        };
 
         Ok(Self {
             mpv: Arc::new(mpv),
@@ -337,6 +405,8 @@ impl MpvEngine {
             timeshift_max_mb,
             normal_buffers: (fwd, back),
             pause_cap_bytes: Arc::new(AtomicU64::new(0)),
+            profile: Arc::new(std::sync::Mutex::new(Profile::Normal)),
+            baseline,
         })
     }
 
@@ -349,6 +419,9 @@ impl MpvEngine {
         let reconnect_enabled = Arc::clone(&self.reconnect_enabled);
         let reconnecting_flag = Arc::clone(&self.is_reconnecting);
         let normal = self.normal_buffers;
+        let profile = Arc::clone(&self.profile);
+        let baseline = self.baseline;
+        let timeshift_mb = self.timeshift_max_mb;
         reconnecting_flag.store(false, Ordering::SeqCst);
 
         thread::spawn(move || {
@@ -356,11 +429,10 @@ impl MpvEngine {
             if current_gen.load(Ordering::SeqCst) != generation {
                 return;
             }
-            // Disable disk timeshift on fresh live channel tune
-            let _ = mpv.set_property("cache-on-disk", "no");
+            // A fresh live channel starts with the saved buffering: small and in memory, or the reserve on disk.
+            let wanted = profile.lock().map_or(Profile::Normal, |p| *p);
+            apply_profile(&mpv, wanted, normal, baseline, disk_cap_bytes(timeshift_mb));
             let _ = mpv.set_property("pause", false);
-            let _ = mpv.set_property("demuxer-max-bytes", normal.0);
-            let _ = mpv.set_property("demuxer-max-back-bytes", normal.1);
             let mut load_failed = mpv.command("loadfile", &[url.as_str(), "replace"]).is_err();
             if load_failed {
                 crate::logger::log_error(&format!("mpv loadfile error for {}", crate::logger::redact_url(&url)));
@@ -370,6 +442,13 @@ impl MpvEngine {
             // A stream counts as lost when it ended (EOF) or never opened (mpv went idle).
             let mut backoff_secs = 1u64;
             let mut logged_playing = false;
+            // The reserve plays on after the provider's list stopped answering, but nothing more arrives:
+            // the next stream is queued at once and takes over without a gap when the stored part ends.
+            let mut queued_next = false;
+            // A reserve that has run dry with the stream gone but nothing taking over: count polls without
+            // progress (some libmpv versions then show a frozen picture and report neither eof nor idle).
+            let mut last_pos = -1.0f64;
+            let mut still_polls = 0u32;
             loop {
                 if !sleep_while_current(2, &current_gen, generation) {
                     return;
@@ -381,7 +460,31 @@ impl MpvEngine {
                 let core_idle: bool = mpv.get_property("core-idle").unwrap_or(false);
                 let idle_active: bool = mpv.get_property("idle-active").unwrap_or(false);
                 let paused: bool = mpv.get_property("pause").unwrap_or(false);
-                let lost = load_failed || idle_active || (eof && core_idle);
+                let pos: f64 = mpv.get_property("time-pos").unwrap_or(0.0);
+                let in_reserve = matches!(profile.lock().map(|p| *p), Ok(Profile::Reserve { .. }));
+                let demuxer_done = in_reserve
+                    && mpv
+                        .get_property::<String>("demuxer-cache-state")
+                        .ok()
+                        .is_some_and(|j| parse_demuxer_eof(&j));
+                let dry: f64 = mpv.get_property("demuxer-cache-duration").unwrap_or(0.0);
+                if demuxer_done && dry < 0.5 && (pos - last_pos).abs() < 0.2 {
+                    still_polls += 1;
+                } else {
+                    still_polls = 0;
+                }
+                last_pos = pos;
+                let lost = load_failed || idle_active || (eof && core_idle) || still_polls >= 3;
+                if !demuxer_done {
+                    queued_next = false;
+                } else if !lost && !paused && !queued_next {
+                    queued_next = true;
+                    crate::logger::log_warn(&format!(
+                        "Stream ended while the reserve plays, next one queued ({})",
+                        crate::logger::redact_url(&url)
+                    ));
+                    let _ = mpv.command("loadfile", &[url.as_str(), "append"]);
+                }
                 if lost && !paused {
                     reconnecting_flag.store(true, Ordering::SeqCst);
                     crate::logger::log_warn(&format!(
@@ -412,8 +515,63 @@ impl MpvEngine {
     /// Plays a catch-up / archive URL immediately (no live reconnect loop).
     /// Normal live buffers (a pause makes them large; switching away must give the memory back).
     fn restore_buffers(&self) {
-        let _ = self.mpv.set_property("demuxer-max-bytes", self.normal_buffers.0);
-        let _ = self.mpv.set_property("demuxer-max-back-bytes", self.normal_buffers.1);
+        // An archive stream is a short sliding window: the plain small buffer, whatever the live choice is.
+        apply_profile(&self.mpv, Profile::Normal, self.normal_buffers, self.baseline, 0);
+    }
+
+    fn live_profile(&self) -> Profile {
+        self.profile.lock().map_or(Profile::Normal, |p| *p)
+    }
+
+    /// Chooses the buffering of live channels. Takes effect at once for what plays now (turning it on
+    /// needs a new start of the stream to fill the reserve: the caller tunes the channel again).
+    pub fn set_profile(&self, profile: Profile) {
+        if let Ok(mut p) = self.profile.lock() {
+            *p = profile;
+        }
+        apply_profile(
+            &self.mpv,
+            profile,
+            self.normal_buffers,
+            self.baseline,
+            disk_cap_bytes(self.timeshift_max_mb),
+        );
+    }
+
+    /// The first start is over: from now on a dry reserve is refilled for a shorter time only.
+    pub fn reserve_started(&self) {
+        if let Profile::Reserve { secs } = self.live_profile() {
+            let _ = self
+                .mpv
+                .set_property("cache-pause-wait", crate::reserve::rebuffer_wait(secs) as f64);
+        }
+    }
+
+    /// "Start now": continue with what has been stored so far.
+    pub fn reserve_start_now(&self) {
+        let _ = self.mpv.set_property("cache-pause-wait", 2.0);
+    }
+
+    /// Which of the options the reserve needs this libmpv does not know (empty = all there).
+    pub fn missing_reserve_options(&self) -> Vec<&'static str> {
+        [
+            "cache-secs",
+            "demuxer-readahead-secs",
+            "cache-pause",
+            "cache-pause-initial",
+            "cache-pause-wait",
+        ]
+        .into_iter()
+        .filter(|n| self.mpv.get_property::<String>(n).is_err())
+        .collect()
+    }
+
+    /// Seconds stored ahead of the picture (the reserve), 0 when unknown.
+    pub fn reserve_secs(&self) -> f64 {
+        self.mpv
+            .get_property::<f64>("demuxer-cache-duration")
+            .unwrap_or(0.0)
+            .max(0.0)
     }
 
     pub fn play_archive(&self, url: &str) {
@@ -429,7 +587,10 @@ impl MpvEngine {
     pub fn toggle_pause_timeshift(&self) -> bool {
         let paused: bool = self.mpv.get_property("pause").unwrap_or(false);
         let next_paused = !paused;
-        if next_paused {
+        let in_reserve = matches!(self.live_profile(), Profile::Reserve { .. });
+        if next_paused && in_reserve {
+            // The reserve is already on disk and as deep as the viewer chose: the pause just uses it.
+        } else if next_paused {
             // While paused keep reading the live stream into the disk buffer, far beyond the
             // small live buffer, so a pause of several minutes can be continued without a gap.
             // As much as the free disk space allows (see `pause_cap_mb`), so that a pause of
@@ -452,9 +613,14 @@ impl MpvEngine {
             // Measured: with the disk cache left on, every packet watched after the pause is appended
             // to the file too (it only grows, ~2 GB an hour at 5 Mbit/s). Off: what the pause stored
             // is still played, the file stops growing; it is closed at the next channel change or stop.
-            let _ = self.mpv.set_property("cache-on-disk", "no");
-            let _ = self.mpv.set_property("demuxer-max-bytes", self.normal_buffers.0);
-            let _ = self.mpv.set_property("demuxer-max-back-bytes", self.normal_buffers.1);
+            // (With the reserve chosen, the reserve buffering stays.)
+            apply_profile(
+                &self.mpv,
+                self.live_profile(),
+                self.normal_buffers,
+                self.baseline,
+                disk_cap_bytes(self.timeshift_max_mb),
+            );
         }
         let _ = self.mpv.set_property("pause", next_paused);
         next_paused
@@ -665,6 +831,35 @@ impl MpvEngine {
             .command("osd-overlay", &["2", "ass-events", ass.as_str(), "1280", "720"]);
     }
 
+    /// Middle of the picture while the first reserve fills: "Копим запас", the time and a bar (overlay 5).
+    pub fn show_reserve_fill(&self, have: u64, goal: u64) {
+        let frac = (have as f64 / goal.max(1) as f64).clamp(0.0, 1.0);
+        let (bar_w, bar_h) = (520.0, 10.0);
+        let (x0, y0) = (640.0 - bar_w / 2.0, 430.0);
+        let text = format!(
+            "{{\\an5\\pos(640,300)\\fs46\\b1\\c&HFFFFFF&\\3c&H000000&\\bord3\\shad1}}Копим запас\\N\\
+             {{\\fs84}}{} из {}\\N\\
+             {{\\fs30\\b0\\bord2}}Enter — начать сейчас",
+            crate::reserve::clock(have),
+            crate::reserve::clock(goal),
+        );
+        let track = format!(
+            "\n{{\\an7\\pos({x0},{y0})\\bord0\\shad0\\1c&H5A4A3A&\\1a&H30&\\p1}}m 0 0 l {bar_w} 0 l {bar_w} {bar_h} l 0 {bar_h}{{\\p0}}\n\
+             {{\\an7\\pos({x0},{y0})\\bord0\\shad0\\1c&HFBBF24&\\p1}}m 0 0 l {fw:.0} 0 l {fw:.0} {bar_h} l 0 {bar_h}{{\\p0}}",
+            fw = bar_w * frac,
+        );
+        let ass = format!(
+            "{{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H000000&\\1a&H66&\\p1}}m 0 0 l 1280 0 l 1280 720 l 0 720{{\\p0}}\n{text}{track}"
+        );
+        let _ = self
+            .mpv
+            .command("osd-overlay", &["5", "ass-events", ass.as_str(), "1280", "720"]);
+    }
+
+    pub fn hide_reserve_fill(&self) {
+        let _ = self.mpv.command("osd-overlay", &["5", "none", ""]);
+    }
+
     pub fn hide_big_time(&self) {
         let _ = self.mpv.command("osd-overlay", &["2", "none", ""]);
     }
@@ -691,6 +886,14 @@ fn escape_ass(s: &str) -> String {
         .replace('\\', "\\\u{200B}")
         .replace('{', "\\{")
         .replace('}', "\\}")
+}
+
+/// The demuxer has read the stream to its end (mpv's `demuxer-cache-state`, field `eof`).
+fn parse_demuxer_eof(json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(json)
+        .ok()
+        .and_then(|v| v.get("eof").and_then(serde_json::Value::as_bool))
+        .unwrap_or(false)
 }
 
 /// Bytes read ahead of the playing position (`fw-bytes`), from mpv's `demuxer-cache-state`.

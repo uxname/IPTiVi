@@ -63,6 +63,9 @@ fn measure_reserve() {
     let bytes = kbit * 1000 / 8 * t * 3 / 2;
     let e = MpvEngine::new(None, "auto-copy", 64).expect("engine");
     println!("mpv version: {:?}", e.mpv.get_property::<String>("mpv-version").ok());
+    if phase == "engine" {
+        return measure_engine(&e, &url, t, dur);
+    }
     // Every option is tried alone: which of them exist in this libmpv is part of the answer.
     let rebuffer_s = (t / 3).clamp(20, 120);
     let wait_s = env_num("IPTIVI_WAIT", t);
@@ -191,4 +194,51 @@ fn measure_reserve() {
     crate::player::measure::listing("end");
     drop(e);
     crate::player::measure::listing("after drop");
+}
+
+/// End to end through the engine API: profile, play_debounced, the queued next stream after an outage.
+fn measure_engine(e: &MpvEngine, url: &str, t: u64, dur: u64) {
+    println!("missing options: {:?}", e.missing_reserve_options());
+    e.set_profile(Profile::Reserve { secs: t });
+    let t0 = std::time::Instant::now();
+    e.play_debounced(url.to_string());
+    let mut started = false;
+    let mut cut = false;
+    let mut tick = 0u64;
+    while t0.elapsed().as_secs() < dur {
+        std::thread::sleep(Duration::from_secs(1));
+        tick += 1;
+        let pfc = e.mpv.get_property::<bool>("paused-for-cache").unwrap_or(true);
+        if !started && !pfc {
+            started = true;
+            e.reserve_started();
+            println!(
+                "[{:>4}s] STARTED, reserve {:.0}s",
+                t0.elapsed().as_secs(),
+                e.reserve_secs()
+            );
+        }
+        let played = match (e.mpv.get_property::<f64>("time-pos"), e.seekable_range()) {
+            (Ok(p), Some((a, _))) => p - a,
+            _ => 0.0,
+        };
+        if started && !cut && played > 20.0 {
+            cut = true;
+            println!("[{:>4}s] CUT 15 s", t0.elapsed().as_secs());
+            cut_server(url, 15);
+        }
+        if tick.is_multiple_of(5) {
+            row(e, "engine", t0);
+            println!(
+                "        playlist-pos={:?}/{:?} demuxer-eof={}",
+                e.mpv.get_property::<i64>("playlist-pos").ok(),
+                e.mpv.get_property::<i64>("playlist-count").ok(),
+                e.mpv
+                    .get_property::<String>("demuxer-cache-state")
+                    .map(|j| parse_demuxer_eof(&j))
+                    .unwrap_or(false),
+            );
+        }
+    }
+    drop(e.mpv.command("stop", &[] as &[&str]));
 }
