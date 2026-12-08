@@ -544,7 +544,8 @@ impl IptiviApp {
                             )
                             .child(self.volume_control(layout.volume_steps, cx))
                             .when(layout.fav_button, |d| {
-                                // Star: gold when the channel is in the favourites; the word only in a wide window.
+                                // Star: gold when the channel is in the favourites (the pill itself stays quiet: it is not the main action);
+                                // the word only in a wide window.
                                 let fav = selected.map(|c| c.is_favorite).unwrap_or(false);
                                 d.child(
                                     div()
@@ -557,10 +558,10 @@ impl IptiviApp {
                                         .justify_center()
                                         .gap_2()
                                         .whitespace_nowrap()
-                                        .bg(if fav { rgb(0x92400E) } else { rgb(0x161E2E) })
-                                        .hover(|s| s.bg(if fav { rgb(0xB45309) } else { rgb(0x273244) }))
+                                        .bg(rgb(0x161E2E))
+                                        .hover(|s| s.bg(rgb(0x273244)))
                                         .border_1()
-                                        .border_color(if fav { rgb(0xFBBF24) } else { rgb(0x232E42) })
+                                        .border_color(rgb(0x232E42))
                                         .cursor_pointer()
                                         .on_mouse_down(
                                             MouseButton::Left,

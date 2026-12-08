@@ -614,12 +614,12 @@ impl IptiviApp {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            // Each shelf sits on its own softly tinted panel; the colour is only an accent.
+                            // Every shelf sits on the same neutral panel; the accent colour lives only in its icon.
                             .p_5()
                             .rounded_3xl()
-                            .bg(gpui::rgba((accent << 8) | 0x10))
+                            .bg(rgb(0x0F141D))
                             .border_1()
-                            .border_color(gpui::rgba((accent << 8) | 0x28))
+                            .border_color(rgb(0x1F2735))
                             .child(
                                 div()
                                     .flex()
