@@ -5,7 +5,7 @@
 use super::*;
 use std::process::{Child, Command, Stdio};
 
-fn listing(tag: &str) {
+pub(super) fn listing(tag: &str) {
     let dir = crate::housekeeping::timeshift_dir();
     let mut files = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&dir) {
