@@ -108,13 +108,13 @@ impl LogoCache {
         let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
         let mut total_size = 0u64;
         for entry in entries.flatten() {
-            if let Ok(meta) = entry.metadata() {
-                if meta.is_file() {
-                    let len = meta.len();
-                    let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                    total_size += len;
-                    files.push((entry.path(), len, mtime));
-                }
+            if let Ok(meta) = entry.metadata()
+                && meta.is_file()
+            {
+                let len = meta.len();
+                let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                total_size += len;
+                files.push((entry.path(), len, mtime));
             }
         }
         if total_size <= self.max_bytes {

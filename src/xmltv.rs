@@ -12,16 +12,6 @@ pub struct XmltvChannelMeta {
     pub icon_url: String,
 }
 
-/// Streams an XMLTV file (up to hundreds of MB) using `quick_xml::Reader`
-/// with a reusable buffer, emitting `<programme>` entries.
-#[cfg(test)]
-pub fn parse_xmltv_stream<R: BufRead, F>(reader: R, on_program: F) -> Result<usize, String>
-where
-    F: FnMut(EpgProgram) -> Result<(), String>,
-{
-    parse_xmltv_stream_with_channels(reader, |_| Ok(()), on_program)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveTag {
     DisplayName,
@@ -30,7 +20,8 @@ enum ActiveTag {
     Category,
 }
 
-/// Streams an XMLTV file, emitting both `<channel>` metadata and `<programme>` entries.
+/// Streams an XMLTV file (up to hundreds of MB) using `quick_xml::Reader`
+/// with a reusable buffer, emitting `<channel>` metadata and `<programme>` entries.
 pub fn parse_xmltv_stream_with_channels<R: BufRead, C, P>(
     reader: R,
     mut on_channel: C,
@@ -120,15 +111,15 @@ where
                 }
             }
             Ok(Event::Empty(ref e)) => {
-                if let Some(chan) = current_chan.as_mut() {
-                    if e.name().as_ref() == "icon" {
-                        for attr in e.attributes().flatten() {
-                            if attr.key.as_ref() == "src" && chan.icon_url.is_empty() {
-                                chan.icon_url = attr
-                                    .normalized_value(Default::default())
-                                    .unwrap_or_default()
-                                    .into_owned();
-                            }
+                if let Some(chan) = current_chan.as_mut()
+                    && e.name().as_ref() == "icon"
+                {
+                    for attr in e.attributes().flatten() {
+                        if attr.key.as_ref() == "src" && chan.icon_url.is_empty() {
+                            chan.icon_url = attr
+                                .normalized_value(Default::default())
+                                .unwrap_or_default()
+                                .into_owned();
                         }
                     }
                 }
@@ -154,13 +145,12 @@ where
                     if let Some(chan) = current_chan.take() {
                         on_channel(chan)?;
                     }
-                } else if name.as_ref() == "programme" {
-                    if let Some(prog) = current_prog.take() {
-                        if !prog.title.is_empty() {
-                            on_program(prog)?;
-                            count += 1;
-                        }
-                    }
+                } else if name.as_ref() == "programme"
+                    && let Some(prog) = current_prog.take()
+                    && !prog.title.is_empty()
+                {
+                    on_program(prog)?;
+                    count += 1;
                 }
                 active_tag = None;
             }

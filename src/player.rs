@@ -15,11 +15,14 @@ use x11rb::rust_connection::RustConnection;
 /// Manages an X11 child subwindow inside the GPUI parent window so libmpv can
 /// render hardware-decoded video (VA-API/VDPAU) zero-copy via `wid` without
 /// transparent-window flicker or CPU frame copying.
+/// x, y, width, height, clipped flag, bottom clip (last applied bounds of the video window).
+type SurfaceBounds = (i32, i32, u32, u32, bool, u32);
+
 pub struct X11VideoSurface {
     conn: RustConnection,
     child_win: u32,
     cursor_hidden: Mutex<bool>,
-    last_bounds: Mutex<Option<(i32, i32, u32, u32, bool, u32)>>,
+    last_bounds: Mutex<Option<SurfaceBounds>>,
 }
 
 impl X11VideoSurface {
@@ -561,6 +564,7 @@ impl MpvEngine {
     /// `w`,`h`: the video window as the interface sees it (used only before mpv reports its own
     /// size). `scale` turns interface pixels into real ones. Everything is drawn in mpv's own
     /// coordinates, so the panel sits exactly on the lower edge of the picture at any window size.
+    #[allow(clippy::too_many_arguments)] // one call site; a parameter struct would only move the list
     pub fn show_captions(
         &self,
         geo: Option<[u32; 6]>,

@@ -84,10 +84,10 @@ where
         if trimmed.starts_with("#EXTINF:") {
             order += 1;
             let mut ch = parse_extinf_line(trimmed, order);
-            if let Some(grp) = pending_group.take() {
-                if ch.group_title.is_empty() {
-                    ch.group_title = grp;
-                }
+            if let Some(grp) = pending_group.take()
+                && ch.group_title.is_empty()
+            {
+                ch.group_title = grp;
             }
             pending_extinf = Some(ch);
             continue;
@@ -139,14 +139,13 @@ fn parse_extinf_line(line: &str, sort_order: i64) -> Channel {
     let mut catchup_days = extract_attr(line, "catchup-days")
         .and_then(|s| s.trim().parse::<u32>().ok())
         .unwrap_or(0);
-    if catchup_days == 0 {
-        if let Some(rec) = extract_attr(line, "tvg-rec").and_then(|s| s.trim().parse::<u32>().ok()) {
-            if rec > 0 {
-                catchup_days = rec;
-                if catchup == CatchupType::None {
-                    catchup = CatchupType::Flussonic;
-                }
-            }
+    if catchup_days == 0
+        && let Some(rec) = extract_attr(line, "tvg-rec").and_then(|s| s.trim().parse::<u32>().ok())
+        && rec > 0
+    {
+        catchup_days = rec;
+        if catchup == CatchupType::None {
+            catchup = CatchupType::Flussonic;
         }
     }
 

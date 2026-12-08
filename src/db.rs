@@ -806,30 +806,30 @@ impl Database {
 
     pub fn load_settings(&self) -> AppSettings {
         let mut s = AppSettings::default();
-        if let Ok(mut stmt) = self.conn.prepare("SELECT key, value FROM settings") {
-            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-                for row in rows.flatten() {
-                    match row.0.as_str() {
-                        "last_channel_id" => s.last_channel_id = row.1.parse().ok(),
-                        "volume" => {
-                            if let Ok(v) = row.1.parse() {
-                                s.volume = v;
-                            }
+        if let Ok(mut stmt) = self.conn.prepare("SELECT key, value FROM settings")
+            && let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        {
+            for row in rows.flatten() {
+                match row.0.as_str() {
+                    "last_channel_id" => s.last_channel_id = row.1.parse().ok(),
+                    "volume" => {
+                        if let Ok(v) = row.1.parse() {
+                            s.volume = v;
                         }
-                        "muted" => s.muted = row.1 == "true",
-                        "timeshift_max_mb" => {
-                            if let Ok(v) = row.1.parse() {
-                                s.timeshift_max_mb = v;
-                            }
-                        }
-                        "hwdec" => s.hwdec = row.1,
-                        "auto_refresh_hours" => {
-                            if let Ok(v) = row.1.parse() {
-                                s.auto_refresh_hours = v;
-                            }
-                        }
-                        _ => {}
                     }
+                    "muted" => s.muted = row.1 == "true",
+                    "timeshift_max_mb" => {
+                        if let Ok(v) = row.1.parse() {
+                            s.timeshift_max_mb = v;
+                        }
+                    }
+                    "hwdec" => s.hwdec = row.1,
+                    "auto_refresh_hours" => {
+                        if let Ok(v) = row.1.parse() {
+                            s.auto_refresh_hours = v;
+                        }
+                    }
+                    _ => {}
                 }
             }
         }

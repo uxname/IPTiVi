@@ -165,7 +165,7 @@ mod tests {
         let gb = 1024u64 * 1024 * 1024;
         assert_eq!(pause_cap_mb(256, Some(100 * gb)), 4096); // lots of room: the ceiling
         assert_eq!(pause_cap_mb(256, Some(5 * gb)), 2048); // (5-2) GiB * 2/3
-        assert_eq!(pause_cap_mb(256, Some(2 * gb + 100 * 1024 * 1024)), 256.min(2148 / 8)); // almost full: small
+        assert_eq!(pause_cap_mb(256, Some(2 * gb + 100 * 1024 * 1024)), 256); // almost full: small
         assert!(pause_cap_mb(256, Some(gb)) <= 128);
         assert_eq!(pause_cap_mb(256, None), 256);
     }

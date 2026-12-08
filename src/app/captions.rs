@@ -106,10 +106,10 @@ impl IptiviApp {
             ((h - bar).max(1.0).round() as u32, 0)
         };
         // Asking mpv on every frame is needless: its picture changes rarely.
-        if self.caption_margins.1.elapsed() >= Duration::from_millis(500) {
-            if let Some(m) = &self.mpv {
-                self.caption_margins = (m.osd_geometry(), std::time::Instant::now());
-            }
+        if self.caption_margins.1.elapsed() >= Duration::from_millis(500)
+            && let Some(m) = &self.mpv
+        {
+            self.caption_margins = (m.osd_geometry(), std::time::Instant::now());
         }
         let geo = self.caption_margins.0;
         let key = format!("{vw}x{vh}/{bottom}/{geo:?}/{:.2}/{lines:?}", self.ui_k);

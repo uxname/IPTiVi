@@ -145,13 +145,12 @@ pub fn facts(
     if let Some((url, _)) = per_channel
         .iter()
         .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+        && let Some(name) = name_of(url)
     {
-        if let Some(name) = name_of(url) {
-            out.push(Fact {
-                title: "Любимый канал недели",
-                body: name,
-            });
-        }
+        out.push(Fact {
+            title: "Любимый канал недели",
+            body: name,
+        });
     }
     if per_channel.len() >= 2 {
         out.push(Fact {

@@ -580,20 +580,20 @@ impl IptiviApp {
                     let logos_ready = app.logos_dirty.swap(false, Ordering::SeqCst);
 
                     let mut osd_changed = false;
-                    if let Some(hide_ts) = app.osd_hide_at_ts {
-                        if Self::now_ts() >= hide_ts {
-                            app.osd_hide_at_ts = None;
-                            app.osd_visible = false;
-                            osd_changed = true;
-                        }
+                    if let Some(hide_ts) = app.osd_hide_at_ts
+                        && Self::now_ts() >= hide_ts
+                    {
+                        app.osd_hide_at_ts = None;
+                        app.osd_visible = false;
+                        osd_changed = true;
                     }
 
                     let mut num_committed = false;
-                    if let Some(deadline) = app.channel_num_deadline {
-                        if std::time::Instant::now() >= deadline {
-                            app.commit_channel_number();
-                            num_committed = true;
-                        }
+                    if let Some(deadline) = app.channel_num_deadline
+                        && std::time::Instant::now() >= deadline
+                    {
+                        app.commit_channel_number();
+                        num_committed = true;
                     }
 
                     let mut stream_changed = false;
@@ -603,10 +603,12 @@ impl IptiviApp {
                         if snap.reconnecting && !app.last_reconnecting {
                             app.live_anchor = None;
                         }
-                        if app.last_reconnecting && !snap.reconnecting && !app.is_playing_archive {
-                            if let Some(ch) = app.selected_channel() {
-                                app.probe_live_anchor(&ch);
-                            }
+                        if app.last_reconnecting
+                            && !snap.reconnecting
+                            && !app.is_playing_archive
+                            && let Some(ch) = app.selected_channel()
+                        {
+                            app.probe_live_anchor(&ch);
                         }
                         if snap.buffering != app.last_buffering || snap.reconnecting != app.last_reconnecting {
                             if snap.buffering && !app.last_buffering {
@@ -636,7 +638,7 @@ impl IptiviApp {
                         || num_committed
                         || stream_changed
                         || playing_seekable
-                        || ticks % 20 == 0
+                        || ticks.is_multiple_of(20)
                     {
                         cx.notify();
                     }
@@ -656,10 +658,10 @@ impl IptiviApp {
         if let Some(m) = &self.mpv {
             m.stop_and_wait();
         }
-        if self.cursor_hidden {
-            if let Some(s) = &self.x11_surface {
-                s.set_cursor_hidden(false);
-            }
+        if self.cursor_hidden
+            && let Some(s) = &self.x11_surface
+        {
+            s.set_cursor_hidden(false);
         }
         if let Some(m) = &self.mpv {
             m.stop();
@@ -803,10 +805,10 @@ impl IptiviApp {
         let now = Self::now_ts();
         let start = now - 3600;
         let end = now + 4 * 3600;
-        if let Ok(guard) = self.db.lock() {
-            if let Ok(map) = guard.get_epg_window(&[], start, end) {
-                self.epg_window = map;
-            }
+        if let Ok(guard) = self.db.lock()
+            && let Ok(map) = guard.get_epg_window(&[], start, end)
+        {
+            self.epg_window = map;
         }
         self.refresh_channel_epg();
     }
@@ -922,10 +924,10 @@ impl IptiviApp {
         let Some(ch) = self.channels.iter().find(|c| c.id == channel_id).cloned() else {
             return;
         };
-        if self.selected_channel_id != Some(channel_id) {
-            if let Some(old_id) = self.selected_channel_id {
-                self.prev_channel_id = Some(old_id);
-            }
+        if self.selected_channel_id != Some(channel_id)
+            && let Some(old_id) = self.selected_channel_id
+        {
+            self.prev_channel_id = Some(old_id);
         }
         self.save_resume_now();
         self.cancel_archive_search();
@@ -1573,7 +1575,7 @@ impl IptiviApp {
                 if let Some(t) = self.selected_text() {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(t));
                     if key.eq_ignore_ascii_case("x") {
-                        self.edit_focused_sel(|s, c, a| textedit::backspace_sel(s, c, a));
+                        self.edit_focused_sel(textedit::backspace_sel);
                     }
                 }
                 cx.notify();
@@ -1653,12 +1655,13 @@ impl IptiviApp {
                         cx.notify();
                         return;
                     }
-                    if let Some(ch) = &event.keystroke.key_char {
-                        if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
-                            self.edit_focused_sel(|s, c, a| textedit::insert_sel(s, c, a, ch));
-                            cx.notify();
-                            return;
-                        }
+                    if let Some(ch) = &event.keystroke.key_char
+                        && !event.keystroke.modifiers.control
+                        && !event.keystroke.modifiers.alt
+                    {
+                        self.edit_focused_sel(|s, c, a| textedit::insert_sel(s, c, a, ch));
+                        cx.notify();
+                        return;
                     }
                 }
             }

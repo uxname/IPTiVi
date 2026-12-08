@@ -124,10 +124,10 @@ impl IptiviApp {
         let Some(ch) = self.channels.iter().find(|c| c.id == ch_id).cloned() else {
             return;
         };
-        if self.selected_channel_id != Some(ch_id) {
-            if let Some(old) = self.selected_channel_id {
-                self.prev_channel_id = Some(old);
-            }
+        if self.selected_channel_id != Some(ch_id)
+            && let Some(old) = self.selected_channel_id
+        {
+            self.prev_channel_id = Some(old);
         }
         self.selected_channel_id = Some(ch_id);
         self.start_archive_at(&ch, prog, offset_s);
@@ -224,16 +224,16 @@ impl IptiviApp {
                 None => Err("Провайдер не отдаёт запись на это время".to_string()),
             };
             // A newer request replaces this one (compared under the lock, so a cancel cannot slip in between).
-            if let Ok(mut g) = slot.lock() {
-                if gen_now.load(AtomicOrdering::SeqCst) == generation {
-                    *g = Some(ArchiveReady {
-                        ch_url,
-                        prog,
-                        start_ts,
-                        first_ts,
-                        result,
-                    });
-                }
+            if let Ok(mut g) = slot.lock()
+                && gen_now.load(AtomicOrdering::SeqCst) == generation
+            {
+                *g = Some(ArchiveReady {
+                    ch_url,
+                    prog,
+                    start_ts,
+                    first_ts,
+                    result,
+                });
             }
         });
         true
@@ -410,12 +410,12 @@ impl IptiviApp {
     /// rewind counted from the clock would jump FORWARD of the picture. With the anchor (the
     /// time of the segment where playback started) this is exact; otherwise a typical latency.
     pub(super) fn live_picture_wall(&self, now: i64) -> i64 {
-        if !self.is_playing_archive {
-            if let (Some(anchor), Some(m)) = (self.live_anchor, &self.mpv) {
-                let wall = anchor + m.playback_progress().0 as i64;
-                if wall <= now && now - wall <= 6 * 3600 {
-                    return wall;
-                }
+        if !self.is_playing_archive
+            && let (Some(anchor), Some(m)) = (self.live_anchor, &self.mpv)
+        {
+            let wall = anchor + m.playback_progress().0 as i64;
+            if wall <= now && now - wall <= 6 * 3600 {
+                return wall;
             }
         }
         now - self.live_latency
@@ -448,10 +448,10 @@ impl IptiviApp {
                 .build()
                 .into();
             let anchor = fetch_media_playlist(&agent, &url).and_then(|t| live_start_ts(&playlist_segment_times(&t)));
-            if let (Some(a), Ok(mut g)) = (anchor, slot.lock()) {
-                if gen_now.load(AtomicOrdering::SeqCst) == generation {
-                    *g = Some((ch_url, a));
-                }
+            if let (Some(a), Ok(mut g)) = (anchor, slot.lock())
+                && gen_now.load(AtomicOrdering::SeqCst) == generation
+            {
+                *g = Some((ch_url, a));
             }
         });
     }
@@ -469,17 +469,17 @@ impl IptiviApp {
         self.poll_live_anchor();
         self.update_big_time();
         // A rewind in the buffer that stopped short.
-        if let Some((before, asked, at)) = self.seek_check {
-            if at.elapsed() >= Duration::from_millis(900) {
-                self.seek_check = None;
-                let after = self.mpv.as_ref().map(|m| m.playback_progress().0).unwrap_or(before);
-                let moved = before + at.elapsed().as_secs_f64() - after;
-                if moved < asked - 3.0 {
-                    self.show_hint(&format!(
-                        "Назад получилось только на {} с: у этого канала нет архива, он хранит лишь последние секунды",
-                        moved.max(0.0) as i64
-                    ));
-                }
+        if let Some((before, asked, at)) = self.seek_check
+            && at.elapsed() >= Duration::from_millis(900)
+        {
+            self.seek_check = None;
+            let after = self.mpv.as_ref().map(|m| m.playback_progress().0).unwrap_or(before);
+            let moved = before + at.elapsed().as_secs_f64() - after;
+            if moved < asked - 3.0 {
+                self.show_hint(&format!(
+                    "Назад получилось только на {} с: у этого канала нет архива, он хранит лишь последние секунды",
+                    moved.max(0.0) as i64
+                ));
             }
         }
         if !self.is_playing_archive || self.archive_pending {

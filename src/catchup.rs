@@ -137,10 +137,10 @@ fn digits_to_secs(name: &str) -> Option<i64> {
 /// first segment address). `None` when the playlist does not say.
 pub fn playlist_start_ts(text: &str) -> Option<i64> {
     for line in text.lines() {
-        if let Some(v) = line.strip_prefix("#EXT-X-PROGRAM-DATE-TIME:") {
-            if let Ok(dt) = DateTime::parse_from_rfc3339(v.trim()) {
-                return Some(dt.timestamp());
-            }
+        if let Some(v) = line.strip_prefix("#EXT-X-PROGRAM-DATE-TIME:")
+            && let Ok(dt) = DateTime::parse_from_rfc3339(v.trim())
+        {
+            return Some(dt.timestamp());
         }
     }
     let first = text

@@ -167,12 +167,12 @@ fn main() {
     let mut i = 1;
     while i < args.len() {
         if args[i] == "--size" && i + 1 < args.len() {
-            if let Some((w_str, h_str)) = args[i + 1].split_once('x') {
-                if let (Ok(w), Ok(h)) = (w_str.parse::<f32>(), h_str.parse::<f32>()) {
-                    win_w = w.max(640.0);
-                    win_h = h.max(480.0);
-                    size_given = true;
-                }
+            if let Some((w_str, h_str)) = args[i + 1].split_once('x')
+                && let (Ok(w), Ok(h)) = (w_str.parse::<f32>(), h_str.parse::<f32>())
+            {
+                win_w = w.max(640.0);
+                win_h = h.max(480.0);
+                size_given = true;
             }
             i += 2;
         } else if args[i] == "--view" && i + 1 < args.len() {

@@ -127,10 +127,10 @@ impl IptiviApp {
     /// or to the last channel when nothing is playing yet (start-up).
     pub(super) fn leave_home(&mut self) {
         self.active_view = ActiveView::Player;
-        if self.watch_started.is_none() {
-            if let Some(id) = self.selected_channel_id {
-                self.tune_channel_by_id(id);
-            }
+        if self.watch_started.is_none()
+            && let Some(id) = self.selected_channel_id
+        {
+            self.tune_channel_by_id(id);
         }
     }
 

@@ -77,10 +77,10 @@ impl IptiviApp {
         let Some((id, _)) = self.pending_delete.take() else {
             return;
         };
-        if let Ok(mut guard) = self.db.lock() {
-            if let Err(e) = guard.delete_catalog(id) {
-                self.status_msg = e;
-            }
+        if let Ok(mut guard) = self.db.lock()
+            && let Err(e) = guard.delete_catalog(id)
+        {
+            self.status_msg = e;
         }
     }
 
@@ -310,11 +310,11 @@ impl IptiviApp {
     /// (that makes `osd_visible` true) and the pointer with them.
     pub(super) fn sync_cursor(&mut self) {
         let want = self.fullscreen && self.window_active && self.active_view == ActiveView::Player && !self.osd_visible;
-        if want != self.cursor_hidden {
-            if let Some(s) = &self.x11_surface {
-                s.set_cursor_hidden(want);
-                self.cursor_hidden = want;
-            }
+        if want != self.cursor_hidden
+            && let Some(s) = &self.x11_surface
+        {
+            s.set_cursor_hidden(want);
+            self.cursor_hidden = want;
         }
     }
 }

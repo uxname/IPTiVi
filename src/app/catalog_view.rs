@@ -21,7 +21,7 @@ pub(super) fn catalog_name_from_location(loc: &str) -> String {
 pub(super) fn unique_name(base: &str, taken: &[String]) -> String {
     let mut name = base.to_string();
     let mut n = 2;
-    while taken.iter().any(|t| *t == name) {
+    while taken.contains(&name) {
         name = format!("{base} {n}");
         n += 1;
     }
