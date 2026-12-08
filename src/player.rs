@@ -565,8 +565,11 @@ impl MpvEngine {
         let pad = 26.0 * ke;
         let panel_h = (line_h + 2.0 * pad).min(pic_h);
         let top = hf - bottom as f32 - panel_h;
+        // The panel runs down to the bottom of the canvas: in full screen the control bar hides its lower
+        // part, and no strip of bare picture may show between the panel and the bar.
+        let panel_h_full = hf - top;
         let ass = format!(
-            "{{\\an7\\pos({ml},{top:.0})\\bord0\\shad0\\1c&H000000&\\1a&H26&\\p1}}m 0 0 l {pw:.0} 0 l {pw:.0} {panel_h:.0} l 0 {panel_h:.0}{{\\p0}}",
+            "{{\\an7\\pos({ml},{top:.0})\\bord0\\shad0\\1c&H000000&\\1a&H26&\\p1}}m 0 0 l {pw:.0} 0 l {pw:.0} {panel_h_full:.0} l 0 {panel_h_full:.0}{{\\p0}}",
             pw = pic_w,
         );
         let size = |id: &str, data: &str| {
