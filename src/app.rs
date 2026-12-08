@@ -184,6 +184,8 @@ pub struct IptiviApp {
     live_mark: Option<(f64, std::time::Instant)>,
     /// What the live button showed at the last tick (a change asks for a redraw).
     live_button_seen: seek::LiveButton,
+    /// Developer views (`IPTIVI_BEHIND=<seconds>` with `--view player*`): pretend to be that far behind live.
+    behind_dev_secs: Option<i64>,
     live_anchor_slot: Arc<Mutex<Option<(String, i64)>>>,
     /// Big clock over the video after a rewind: until when, and whether it is on screen.
     big_time_until: i64,

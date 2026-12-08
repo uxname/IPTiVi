@@ -172,6 +172,9 @@ impl IptiviApp {
     /// One answer to "is the viewer behind the live edge, and by how much": a recording, the reserve,
     /// a pause or a rewind in the buffer. `None` = live.
     pub(super) fn behind_live_secs(&self) -> Option<i64> {
+        if self.behind_dev_secs.is_some() {
+            return self.behind_dev_secs;
+        }
         let now = Self::now_ts();
         seek::behind_live(&seek::LagInputs {
             archive: self.is_playing_archive,
