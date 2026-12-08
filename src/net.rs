@@ -22,6 +22,10 @@ fn system_has_bundle() -> bool {
 
 /// TLS settings for every outgoing request of the program.
 pub fn tls() -> TlsConfig {
-    let roots = if system_has_bundle() { RootCerts::PlatformVerifier } else { RootCerts::WebPki };
+    let roots = if system_has_bundle() {
+        RootCerts::PlatformVerifier
+    } else {
+        RootCerts::WebPki
+    };
     TlsConfig::builder().root_certs(roots).build()
 }

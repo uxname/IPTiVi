@@ -34,6 +34,5 @@ pub const HOME: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 
 pub const TV: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5.6l.7 2H17a1 1 0 0 1 0 2H7a1 1 0 0 1 0-2h1.9l.7-2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm0 2v10h16V6H4z"/></svg>"#;
 
-
 /// An open ring (three quarters): turned by an animation it becomes the "loading" indicator.
 pub const SPINNER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M12 3a9 9 0 1 1-9 9"/></svg>"#;

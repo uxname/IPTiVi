@@ -3,9 +3,8 @@
 
 use super::*;
 use gpui::{
-    Bounds, ContentMask, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, MouseDownEvent, MouseMoveEvent, Pixels, ShapedText, Style, TextAlign, TextRun,
-    point, size,
+    Bounds, ContentMask, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
+    MouseDownEvent, MouseMoveEvent, Pixels, ShapedText, Style, TextAlign, TextRun, point, size,
 };
 use std::cell::{Cell, RefCell};
 use std::panic::Location;
@@ -24,7 +23,11 @@ pub(super) type Geoms = Rc<RefCell<HashMap<FocusedInput, FieldGeom>>>;
 
 /// Display text of a field: the password shows dots (same number of characters).
 fn shown(value: &str, mask: bool) -> String {
-    if mask { "•".repeat(value.chars().count()) } else { value.to_string() }
+    if mask {
+        "•".repeat(value.chars().count())
+    } else {
+        value.to_string()
+    }
 }
 
 pub(super) struct TextField {
@@ -112,7 +115,10 @@ impl Element for TextField {
             strikethrough: None,
             letter_spacing: None,
         };
-        let Ok(shaped) = window.text_system().shape_text(text.clone(), font_size, &[run], None, None) else {
+        let Ok(shaped) = window
+            .text_system()
+            .shape_text(text.clone(), font_size, &[run], None, None)
+        else {
             return;
         };
         let shaped = Rc::new(shaped);
@@ -122,7 +128,9 @@ impl Element for TextField {
         let caret_x = if empty || !self.focused {
             px(0.)
         } else {
-            shaped.visual_position_for_byte_index(caret_byte, line_h).map_or(px(0.), |p| p.x)
+            shaped
+                .visual_position_for_byte_index(caret_byte, line_h)
+                .map_or(px(0.), |p| p.x)
         };
         // The view moves only when the caret reaches an edge; never past the end of the text.
         let mut scroll = if self.focused { px(self.scroll.get()) } else { px(0.) };
@@ -139,27 +147,39 @@ impl Element for TextField {
         }
 
         let origin = point(bounds.origin.x - scroll, bounds.origin.y);
-        window.with_content_mask(Some(ContentMask { bounds, fade_out: Default::default() }), |window| {
-            if let (true, Some((a, b))) = (self.focused, self.selection) {
-                let range = textedit::byte_of_char(&self.text, a)..textedit::byte_of_char(&self.text, b);
-                for r in shaped.selection_bounds(range, line_h) {
-                    let quad = Bounds::new(
-                        point(origin.x + r.origin.x, bounds.origin.y),
-                        size(r.size.width, line_h),
-                    );
-                    window.paint_quad(gpui::PaintQuad::new(quad).background(gpui::rgba(0x2563EB99)));
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds,
+                fade_out: Default::default(),
+            }),
+            |window| {
+                if let (true, Some((a, b))) = (self.focused, self.selection) {
+                    let range = textedit::byte_of_char(&self.text, a)..textedit::byte_of_char(&self.text, b);
+                    for r in shaped.selection_bounds(range, line_h) {
+                        let quad = Bounds::new(
+                            point(origin.x + r.origin.x, bounds.origin.y),
+                            size(r.size.width, line_h),
+                        );
+                        window.paint_quad(gpui::PaintQuad::new(quad).background(gpui::rgba(0x2563EB99)));
+                    }
                 }
-            }
-            let _ = shaped.paint(origin, line_h, TextAlign::Left, None, window, cx);
-            if self.focused {
-                let caret = Bounds::new(point(origin.x + caret_x, bounds.origin.y), size(px(2.), line_h));
-                window.paint_quad(gpui::PaintQuad::new(caret).background(rgb(0xF8FAFC)));
-            }
-        });
+                let _ = shaped.paint(origin, line_h, TextAlign::Left, None, window, cx);
+                if self.focused {
+                    let caret = Bounds::new(point(origin.x + caret_x, bounds.origin.y), size(px(2.), line_h));
+                    window.paint_quad(gpui::PaintQuad::new(caret).background(rgb(0xF8FAFC)));
+                }
+            },
+        );
 
         self.geoms.borrow_mut().insert(
             self.which.clone(),
-            FieldGeom { shaped, text: if empty { String::new() } else { self.text.clone() }, left: bounds.origin.x, scroll, line_h },
+            FieldGeom {
+                shaped,
+                text: if empty { String::new() } else { self.text.clone() },
+                left: bounds.origin.x,
+                scroll,
+                line_h,
+            },
         );
     }
 }
@@ -183,7 +203,9 @@ impl IptiviApp {
             placeholder_color: gpui::rgb_to_hsla(placeholder_color),
             focused,
             cursor: self.input_cursor,
-            selection: focused.then(|| textedit::selection(value, self.input_cursor, self.selection_anchor)).flatten(),
+            selection: focused
+                .then(|| textedit::selection(value, self.input_cursor, self.selection_anchor))
+                .flatten(),
             scroll: Rc::clone(&self.input_scroll),
             geoms: Rc::clone(&self.field_geoms),
         }
@@ -197,7 +219,10 @@ impl IptiviApp {
             return Some(0);
         }
         let p = point(x - g.left + g.scroll, g.line_h / 2.);
-        let byte = g.shaped.closest_byte_index_for_pixel_point(p, g.line_h).unwrap_or_else(|b| b);
+        let byte = g
+            .shaped
+            .closest_byte_index_for_pixel_point(p, g.line_h)
+            .unwrap_or_else(|b| b);
         Some(textedit::char_of_byte(&g.text, byte))
     }
 
@@ -268,14 +293,20 @@ impl IptiviApp {
                     cx.notify();
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.field_mouse_up();
-                cx.notify();
-            }))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.field_mouse_up();
-                cx.notify();
-            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.field_mouse_up();
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.field_mouse_up();
+                    cx.notify();
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(move |this, _, _, cx| {

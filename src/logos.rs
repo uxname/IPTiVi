@@ -13,10 +13,15 @@ fn logo_is_safe(bytes: &[u8]) -> bool {
     let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format() else {
         return false;
     };
-    if !matches!(reader.format(), Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)) {
+    if !matches!(
+        reader.format(),
+        Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
+    ) {
         return false;
     }
-    reader.into_dimensions().is_ok_and(|(w, h)| w > 0 && h > 0 && w <= MAX_LOGO_SIDE && h <= MAX_LOGO_SIDE)
+    reader
+        .into_dimensions()
+        .is_ok_and(|(w, h)| w > 0 && h > 0 && w <= MAX_LOGO_SIDE && h <= MAX_LOGO_SIDE)
 }
 
 /// Bounded on-disk cache for channel logos (evicts oldest files when exceeding `max_bytes`).
@@ -39,11 +44,7 @@ impl LogoCache {
             return None;
         }
         let path = self.dir.join(format!("{}.img", hash_url(url)));
-        if path.exists() {
-            Some(path)
-        } else {
-            None
-        }
+        if path.exists() { Some(path) } else { None }
     }
 
     /// Downloads a logo (up to 512 KiB) into the cache and enforces the disk cap.
@@ -151,7 +152,8 @@ mod tests {
     fn png(w: u32, h: u32) -> Vec<u8> {
         let img = image::GrayImage::new(w, h);
         let mut out = Vec::new();
-        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
         out
     }
 

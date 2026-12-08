@@ -3,12 +3,7 @@ use chrono::{DateTime, Utc};
 
 /// Builds a catch-up (archive) playback URL for a past/current `program` on `channel`,
 /// starting at `offset_secs` seconds into the programme (e.g., `minute * 60`).
-pub fn build_catchup_url_at(
-    channel: &Channel,
-    program: &EpgProgram,
-    offset_secs: i64,
-    now_ts: i64,
-) -> Option<String> {
+pub fn build_catchup_url_at(channel: &Channel, program: &EpgProgram, offset_secs: i64, now_ts: i64) -> Option<String> {
     if channel.catchup == CatchupType::None && channel.catchup_source.is_empty() {
         return None;
     }
@@ -29,8 +24,7 @@ pub fn build_catchup_url_at(
     let duration = (end - start).max(30);
     let offset = (now_ts - start).max(0);
 
-    let effective_type = if channel.catchup == CatchupType::None && !channel.catchup_source.is_empty()
-    {
+    let effective_type = if channel.catchup == CatchupType::None && !channel.catchup_source.is_empty() {
         CatchupType::Default
     } else {
         channel.catchup.clone()
@@ -45,10 +39,7 @@ pub fn build_catchup_url_at(
                 channel.catchup_source.clone()
             };
             let rendered = render_template(&tpl, start, end, duration, offset, now_ts);
-            if effective_type == CatchupType::Append
-                || tpl.starts_with('?')
-                || tpl.starts_with('&')
-            {
+            if effective_type == CatchupType::Append || tpl.starts_with('?') || tpl.starts_with('&') {
                 Some(append_query(&channel.url, &rendered))
             } else {
                 Some(rendered)
@@ -75,10 +66,7 @@ pub fn build_catchup_url_at(
                 if channel.url.contains("index.m3u8") || channel.url.contains("mono.m3u8") {
                     Some(format!("{base}/archive-{start}-{duration}.m3u8"))
                 } else {
-                    Some(append_query(
-                        &channel.url,
-                        &format!("utc={start}&lutc={now_ts}"),
-                    ))
+                    Some(append_query(&channel.url, &format!("utc={start}&lutc={now_ts}")))
                 }
             } else {
                 None
@@ -98,10 +86,7 @@ pub fn build_catchup_url_at(
                 let dt = DateTime::<Utc>::from_timestamp(start, 0)?;
                 let formatted = dt.format("%Y-%m-%d:%H-%M").to_string();
                 let mins = duration / 60;
-                Some(append_query(
-                    &channel.url,
-                    &format!("utc={formatted}&duration={mins}"),
-                ))
+                Some(append_query(&channel.url, &format!("utc={formatted}&duration={mins}")))
             }
         }
     }
@@ -110,12 +95,7 @@ pub fn build_catchup_url_at(
 /// Every address worth trying for the same moment. Providers differ: the same channel may serve a
 /// real archive only through `archive-S-D.m3u8` or only through `index.m3u8?utc=S&lutc=now`, and a
 /// wrong form silently returns the LIVE stream. The caller probes them and keeps the one that works.
-pub fn candidate_urls(
-    channel: &Channel,
-    program: &EpgProgram,
-    offset_secs: i64,
-    now_ts: i64,
-) -> Vec<String> {
+pub fn candidate_urls(channel: &Channel, program: &EpgProgram, offset_secs: i64, now_ts: i64) -> Vec<String> {
     let Some(primary) = build_catchup_url_at(channel, program, offset_secs, now_ts) else {
         return Vec::new();
     };
@@ -163,8 +143,17 @@ pub fn playlist_start_ts(text: &str) -> Option<i64> {
             }
         }
     }
-    let first = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#'))?;
-    let name = first.split('?').next().unwrap_or(first).rsplit('/').next().unwrap_or(first);
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))?;
+    let name = first
+        .split('?')
+        .next()
+        .unwrap_or(first)
+        .rsplit('/')
+        .next()
+        .unwrap_or(first);
     digits_to_secs(name)
 }
 
@@ -229,14 +218,7 @@ fn append_query(base_url: &str, suffix: &str) -> String {
     }
 }
 
-fn render_template(
-    tpl: &str,
-    start: i64,
-    end: i64,
-    duration: i64,
-    offset: i64,
-    now_ts: i64,
-) -> String {
+fn render_template(tpl: &str, start: i64, end: i64, duration: i64, offset: i64, now_ts: i64) -> String {
     let dt_start = DateTime::<Utc>::from_timestamp(start, 0).unwrap_or_default();
     let dt_end = DateTime::<Utc>::from_timestamp(end, 0).unwrap_or_default();
 
@@ -297,19 +279,12 @@ mod tests {
         };
         let url = build_catchup_url(&ch, &prog, 1_700_010_000).unwrap();
         // start + 3h = 1_700_010_800, duration = 3600
-        assert_eq!(
-            url,
-            "http://example.com/live/ch1/archive-1700010800-3600.m3u8"
-        );
+        assert_eq!(url, "http://example.com/live/ch1/archive-1700010800-3600.m3u8");
     }
 
     #[test]
     fn test_append_template_and_expired_days() {
-        let ch = sample_channel(
-            CatchupType::Append,
-            "?utc={utc}&dur={duration}",
-            0,
-        );
+        let ch = sample_channel(CatchupType::Append, "?utc={utc}&dur={duration}", 0);
         let prog = EpgProgram {
             id: 1,
             channel_tvg_id: "ch1".to_string(),
@@ -321,10 +296,7 @@ mod tests {
         };
         // Within 7 days
         let ok = build_catchup_url(&ch, &prog, 1_700_100_000).unwrap();
-        assert_eq!(
-            ok,
-            "http://example.com/live/ch1/index.m3u8?utc=1700000000&dur=1800"
-        );
+        assert_eq!(ok, "http://example.com/live/ch1/index.m3u8?utc=1700000000&dur=1800");
         // Expired (> 7 days)
         let expired = build_catchup_url(&ch, &prog, 1_700_001_800 + 8 * 86_400);
         assert!(expired.is_none());
@@ -344,10 +316,7 @@ mod tests {
         };
         // Start 15 minutes (900s) into the programme -> remaining duration 2700s
         let url = build_catchup_url_at(&ch, &prog, 900, 1_700_010_000).unwrap();
-        assert_eq!(
-            url,
-            "http://example.com/live/ch1/archive-1700000900-2700.m3u8"
-        );
+        assert_eq!(url, "http://example.com/live/ch1/archive-1700000900-2700.m3u8");
     }
 
     #[test]
@@ -374,7 +343,10 @@ mod tests {
         assert_eq!(choose_candidate(&[live_now, real_now], now_want), Some(1));
         assert_eq!(choose_candidate(&[real.clone(), live.clone()], want), Some(0));
         assert_eq!(choose_candidate(&[live], want), None); // no recording at all
-        assert_eq!(choose_candidate(&[("a".into(), None), ("b".into(), None)], want), Some(0));
+        assert_eq!(
+            choose_candidate(&[("a".into(), None), ("b".into(), None)], want),
+            Some(0)
+        );
         assert_eq!(choose_candidate(&[], want), None);
         // equal closeness: the later address (the ?utc= form) is preferred
         let a = ("a".to_string(), Some(want + 8));
@@ -400,7 +372,15 @@ mod tests {
             is_favorite: false,
             sort_order: 0,
         };
-        let p = EpgProgram { id: 0, channel_tvg_id: String::new(), title: "t".into(), description: String::new(), category: String::new(), start_ts: 1_000_000, end_ts: 1_003_000 };
+        let p = EpgProgram {
+            id: 0,
+            channel_tvg_id: String::new(),
+            title: "t".into(),
+            description: String::new(),
+            category: String::new(),
+            start_ts: 1_000_000,
+            end_ts: 1_003_000,
+        };
         let c = candidate_urls(&ch, &p, 0, 1_005_000);
         assert_eq!(c.len(), 2);
         assert!(c[0].contains("archive-1000000-3000.m3u8"));
@@ -411,10 +391,19 @@ mod tests {
     fn live_start_is_third_segment_from_the_end() {
         let pl = "#EXTM3U\n#EXTINF:10,\nh/1000000000000.ts?s=1\n#EXTINF:10,\nh/1000000010000.ts?s=2\n#EXTINF:10,\nh/1000000020000.ts?s=3\n#EXTINF:10,\nh/1000000030000.ts?s=4\n#EXTINF:10,\nh/1000000040000.ts?s=5\n#EXTINF:10,\nh/1000000050000.ts?s=6\n";
         let t = playlist_segment_times(pl);
-        assert_eq!(t, vec![1_000_000_000, 1_000_000_010, 1_000_000_020, 1_000_000_030, 1_000_000_040, 1_000_000_050]);
+        assert_eq!(
+            t,
+            vec![
+                1_000_000_000,
+                1_000_000_010,
+                1_000_000_020,
+                1_000_000_030,
+                1_000_000_040,
+                1_000_000_050
+            ]
+        );
         assert_eq!(live_start_ts(&t), Some(1_000_000_030));
         assert_eq!(live_start_ts(&t[..2]), Some(1_000_000_000));
         assert_eq!(live_start_ts(&[]), None);
     }
 }
-

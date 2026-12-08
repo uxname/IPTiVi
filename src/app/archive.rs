@@ -9,9 +9,7 @@
 //!   every rewind and every click on the bar is "open the stream at wall-clock time T".
 
 use super::*;
-use crate::catchup::{
-    candidate_urls, choose_candidate, live_start_ts, playlist_segment_times, playlist_start_ts,
-};
+use crate::catchup::{candidate_urls, choose_candidate, live_start_ts, playlist_segment_times, playlist_start_ts};
 use std::io::Read;
 use std::sync::atomic::Ordering as AtomicOrdering;
 
@@ -53,16 +51,27 @@ fn fetch_media_playlist(agent: &ureq::Agent, url: &str) -> Option<String> {
     let fetch = |u: &str| -> Option<String> {
         let resp = agent.get(u).call().ok()?;
         let mut text = String::new();
-        resp.into_body().into_reader().take(256 * 1024).read_to_string(&mut text).ok()?;
+        resp.into_body()
+            .into_reader()
+            .take(256 * 1024)
+            .read_to_string(&mut text)
+            .ok()?;
         Some(text)
     };
     let mut text = fetch(url)?;
     if text.contains("#EXT-X-STREAM-INF") {
-        let variant = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#'))?.to_string();
+        let variant = text
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with('#'))?
+            .to_string();
         let full = if variant.starts_with("http") {
             variant
         } else if variant.starts_with('/') {
-            let origin_end = url.find("://").map(|i| i + 3).and_then(|i| url[i..].find('/').map(|j| i + j))?;
+            let origin_end = url
+                .find("://")
+                .map(|i| i + 3)
+                .and_then(|i| url[i..].find('/').map(|j| i + j))?;
             format!("{}{}", &url[..origin_end], variant)
         } else {
             format!("{}/{}", url.split('?').next()?.rsplit_once('/')?.0, variant)
@@ -217,7 +226,13 @@ impl IptiviApp {
             // A newer request replaces this one (compared under the lock, so a cancel cannot slip in between).
             if let Ok(mut g) = slot.lock() {
                 if gen_now.load(AtomicOrdering::SeqCst) == generation {
-                    *g = Some(ArchiveReady { ch_url, prog, start_ts, first_ts, result });
+                    *g = Some(ArchiveReady {
+                        ch_url,
+                        prog,
+                        start_ts,
+                        first_ts,
+                        result,
+                    });
                 }
             }
         });
@@ -432,8 +447,7 @@ impl IptiviApp {
                 .max_redirects(3)
                 .build()
                 .into();
-            let anchor = fetch_media_playlist(&agent, &url)
-                .and_then(|t| live_start_ts(&playlist_segment_times(&t)));
+            let anchor = fetch_media_playlist(&agent, &url).and_then(|t| live_start_ts(&playlist_segment_times(&t)));
             if let (Some(a), Ok(mut g)) = (anchor, slot.lock()) {
                 if gen_now.load(AtomicOrdering::SeqCst) == generation {
                     *g = Some((ch_url, a));
@@ -520,7 +534,10 @@ mod tests {
         let pending = Some((now - 15_000, now - 2));
         assert_eq!(seek_base(pending, now, Some(now - 14_000)), now - 15_000);
         // an old request that never finished is ignored
-        assert_eq!(seek_base(Some((now - 15_000, now - 60)), now, Some(now - 14_000)), now - 14_000);
+        assert_eq!(
+            seek_base(Some((now - 15_000, now - 60)), now, Some(now - 14_000)),
+            now - 14_000
+        );
         // nothing pending: the moment on screen, else "now"
         assert_eq!(seek_base(None, now, Some(now - 500)), now - 500);
         assert_eq!(seek_base(None, now, None), now);

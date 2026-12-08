@@ -16,10 +16,7 @@ pub fn filter_channel_indices(
     group_filter: &GroupFilter,
     query: &str,
 ) -> Vec<usize> {
-    let tokens: Vec<String> = query
-        .split_whitespace()
-        .map(|t| t.to_lowercase())
-        .collect();
+    let tokens: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
 
     channels
         .iter()
@@ -66,10 +63,7 @@ pub fn filter_channels<'a>(
     group_filter: &GroupFilter,
     query: &str,
 ) -> Vec<&'a Channel> {
-    let tokens: Vec<String> = query
-        .split_whitespace()
-        .map(|t| t.to_lowercase())
-        .collect();
+    let tokens: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
 
     channels
         .iter()
@@ -109,8 +103,7 @@ pub fn filter_channels<'a>(
 /// Extracts ordered unique group names with total channel counts.
 pub fn extract_groups(channels: &[Channel]) -> Vec<(String, usize)> {
     let mut groups: Vec<(String, usize)> = Vec::new();
-    let mut index_by_name: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
+    let mut index_by_name: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for ch in channels {
         if let Some(&idx) = index_by_name.get(&ch.group_title) {
             groups[idx].1 += 1;
@@ -176,10 +169,6 @@ mod tests {
         let res = filter_channels(&chs, &hidden, &GroupFilter::All, "999 hd");
         let elapsed = t0.elapsed();
         assert_eq!(res.len(), 19);
-        assert!(
-            elapsed.as_millis() < 50,
-            "10k search took too long: {:?}",
-            elapsed
-        );
+        assert!(elapsed.as_millis() < 50, "10k search took too long: {:?}", elapsed);
     }
 }

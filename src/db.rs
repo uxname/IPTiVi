@@ -37,9 +37,13 @@ impl Database {
         // older program notice a newer one instead of silently misreading it.
         let version: i64 = db.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap_or(0);
         if version > SCHEMA_VERSION {
-            crate::logger::log_warn(&format!("Database layout {version} is newer than this program ({SCHEMA_VERSION})"));
+            crate::logger::log_warn(&format!(
+                "Database layout {version} is newer than this program ({SCHEMA_VERSION})"
+            ));
         } else if version < SCHEMA_VERSION {
-            let _ = db.conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"));
+            let _ = db
+                .conn
+                .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"));
         }
         {
             use std::os::unix::fs::PermissionsExt;
@@ -62,7 +66,10 @@ impl Database {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 let moved = format!("{name}.corrupt-{ts}");
                 std::fs::rename(path, path.with_file_name(&moved))
                     .map_err(|re| format!("{e}; could not move the file aside: {re}"))?;
@@ -126,8 +133,7 @@ impl Database {
 
     /// Used by tests and as a last resort when the database file cannot be opened.
     pub fn open_in_memory() -> Result<Self, String> {
-        let conn =
-            Connection::open_in_memory().map_err(|e| format!("Open in-memory DB failed: {e}"))?;
+        let conn = Connection::open_in_memory().map_err(|e| format!("Open in-memory DB failed: {e}"))?;
         let db = Self { conn };
         db.init_schema()?;
         Ok(db)
@@ -300,13 +306,17 @@ impl Database {
 
     /// Removes a catalog with its channels and programme rows.
     pub fn delete_catalog(&mut self, id: i64) -> Result<(), String> {
-        let tx = self.conn.transaction().map_err(|e| format!("Begin delete failed: {e}"))?;
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("Begin delete failed: {e}"))?;
         for sql in [
             "DELETE FROM channels WHERE source_id = ?1",
             "DELETE FROM epg_programs WHERE source_id = ?1",
             "DELETE FROM sources WHERE id = ?1",
         ] {
-            tx.execute(sql, params![id]).map_err(|e| format!("Delete catalog failed: {e}"))?;
+            tx.execute(sql, params![id])
+                .map_err(|e| format!("Delete catalog failed: {e}"))?;
         }
         tx.commit().map_err(|e| format!("Commit delete failed: {e}"))
     }
@@ -406,8 +416,7 @@ impl Database {
         .map_err(|e| format!("Swap staging channels failed: {e}"))?;
         tx.execute("DROP TABLE IF EXISTS channels_staging", [])
             .map_err(|e| format!("Drop staging failed: {e}"))?;
-        tx.commit()
-            .map_err(|e| format!("Commit swap tx failed: {e}"))?;
+        tx.commit().map_err(|e| format!("Commit swap tx failed: {e}"))?;
 
         Ok((total, header.epg_url))
     }
@@ -443,8 +452,7 @@ impl Database {
                 .map_err(|e| format!("Insert staging channel failed: {e}"))?;
             }
         }
-        tx.commit()
-            .map_err(|e| format!("Commit batch tx failed: {e}"))
+        tx.commit().map_err(|e| format!("Commit batch tx failed: {e}"))
     }
 
     /// Streams XMLTV into a staging table in batched transactions and atomically
@@ -562,8 +570,7 @@ impl Database {
         .map_err(|e| format!("Swap EPG staging failed: {e}"))?;
         tx.execute("DROP TABLE IF EXISTS stg.epg_staging", [])
             .map_err(|e| format!("Drop EPG staging failed: {e}"))?;
-        tx.commit()
-            .map_err(|e| format!("Commit EPG swap tx failed: {e}"))?;
+        tx.commit().map_err(|e| format!("Commit EPG swap tx failed: {e}"))?;
 
         // Backfill missing tvg_id / tvg_logo on channels by matching XMLTV display-name
         if !name_to_meta.is_empty() {
@@ -623,8 +630,7 @@ impl Database {
                 .map_err(|e| format!("Insert EPG staging failed: {e}"))?;
             }
         }
-        tx.commit()
-            .map_err(|e| format!("Commit EPG batch tx failed: {e}"))
+        tx.commit().map_err(|e| format!("Commit EPG batch tx failed: {e}"))
     }
 
     /// Removes EPG entries older than `cutoff_ts` (e.g., `now - 7 * 86400`)
@@ -687,10 +693,7 @@ impl Database {
                 .map_err(|e| format!("Insert favorite failed: {e}"))?;
         } else {
             self.conn
-                .execute(
-                    "DELETE FROM favorites WHERE channel_url = ?1",
-                    params![channel_url],
-                )
+                .execute("DELETE FROM favorites WHERE channel_url = ?1", params![channel_url])
                 .map_err(|e| format!("Delete favorite failed: {e}"))?;
         }
         self.conn
@@ -724,10 +727,7 @@ impl Database {
                 .map_err(|e| format!("Hide group failed: {e}"))?;
         } else {
             self.conn
-                .execute(
-                    "DELETE FROM hidden_groups WHERE group_title = ?1",
-                    params![group],
-                )
+                .execute("DELETE FROM hidden_groups WHERE group_title = ?1", params![group])
                 .map_err(|e| format!("Unhide group failed: {e}"))?;
         }
         Ok(())
@@ -774,12 +774,7 @@ impl Database {
     }
 
     /// Queries EPG programmes for a single channel across `[start_ts, end_ts]`.
-    pub fn get_epg_for_channel(
-        &self,
-        tvg_id: &str,
-        start_ts: i64,
-        end_ts: i64,
-    ) -> Result<Vec<EpgProgram>, String> {
+    pub fn get_epg_for_channel(&self, tvg_id: &str, start_ts: i64, end_ts: i64) -> Result<Vec<EpgProgram>, String> {
         if tvg_id.is_empty() {
             return Ok(Vec::new());
         }
@@ -892,7 +887,14 @@ impl Database {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(channel_url, prog_start) DO UPDATE SET
                     pos_secs = excluded.pos_secs, updated_ts = excluded.updated_ts",
-                params![e.channel_url, e.prog_start, e.prog_end, e.title, e.pos_secs, e.updated_ts],
+                params![
+                    e.channel_url,
+                    e.prog_start,
+                    e.prog_end,
+                    e.title,
+                    e.pos_secs,
+                    e.updated_ts
+                ],
             )
             .map_err(|err| format!("Save resume failed: {err}"))?;
         Ok(())
@@ -947,9 +949,15 @@ impl Database {
     /// shrank): SQLite never gives that space back by itself. Returns (size before, size after).
     pub fn compact_if_wasteful(&self) -> Result<Option<(i64, i64)>, String> {
         let q = |sql: &str| -> Result<i64, String> {
-            self.conn.query_row(sql, [], |r| r.get(0)).map_err(|e| format!("{sql}: {e}"))
+            self.conn
+                .query_row(sql, [], |r| r.get(0))
+                .map_err(|e| format!("{sql}: {e}"))
         };
-        let (pages, free, size) = (q("PRAGMA page_count")?, q("PRAGMA freelist_count")?, q("PRAGMA page_size")?);
+        let (pages, free, size) = (
+            q("PRAGMA page_count")?,
+            q("PRAGMA freelist_count")?,
+            q("PRAGMA page_size")?,
+        );
         if !crate::housekeeping::needs_compaction(pages, free, size) {
             return Ok(None);
         }
@@ -1018,7 +1026,11 @@ mod tests {
             updated_ts: 5,
         };
         db.save_resume(&e).unwrap();
-        db.save_resume(&ResumeEntry { pos_secs: 700, ..e.clone() }).unwrap();
+        db.save_resume(&ResumeEntry {
+            pos_secs: 700,
+            ..e.clone()
+        })
+        .unwrap();
         let got = db.load_resume(5);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].pos_secs, 700);
@@ -1062,7 +1074,11 @@ mod tests {
         assert_eq!(db.load_channels(Some(b)).unwrap().len(), 2);
         assert_eq!(db.load_channels(None).unwrap().len(), 3);
 
-        let xml = |ch: &str| format!(r#"<tv><programme start="20261207100000 +0000" stop="20261207110000 +0000" channel="{ch}"><title>X</title></programme></tv>"#);
+        let xml = |ch: &str| {
+            format!(
+                r#"<tv><programme start="20261207100000 +0000" stop="20261207110000 +0000" channel="{ch}"><title>X</title></programme></tv>"#
+            )
+        };
         db.import_xmltv_atomic(a, Cursor::new(xml("a1"))).unwrap();
         db.import_xmltv_atomic(b, Cursor::new(xml("b1"))).unwrap();
         // loading catalog B's guide did not wipe catalog A's guide
@@ -1080,10 +1096,18 @@ mod tests {
         let mut db = db;
         let a = db.upsert_source("A", "http://a/p.m3u", "", 1).unwrap();
         let b = db.upsert_source("B", "http://b/p.m3u", "", 2).unwrap();
-        db.update_source(a, "Home", "http://new/p.m3u", "http://new/g.xml").unwrap();
+        db.update_source(a, "Home", "http://new/p.m3u", "http://new/g.xml")
+            .unwrap();
         let src = db.list_sources().unwrap();
         let got = src.iter().find(|s| s.id == a).unwrap();
-        assert_eq!((got.name.as_str(), got.m3u_location.as_str(), got.xmltv_location.as_str()), ("Home", "http://new/p.m3u", "http://new/g.xml"));
+        assert_eq!(
+            (
+                got.name.as_str(),
+                got.m3u_location.as_str(),
+                got.xmltv_location.as_str()
+            ),
+            ("Home", "http://new/p.m3u", "http://new/g.xml")
+        );
         // the same address as another catalog would silently merge two lists: refused
         assert!(db.update_source(b, "B", "http://new/p.m3u", "").is_err());
         // the old address is free again
@@ -1117,7 +1141,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("iptivi.db");
-        std::fs::write(&path, b"this is not an sqlite file, just eighty bytes of text......................").unwrap();
+        std::fs::write(
+            &path,
+            b"this is not an sqlite file, just eighty bytes of text......................",
+        )
+        .unwrap();
         let (db, moved) = Database::open_or_recover(&path).unwrap();
         assert!(!db.is_temporary());
         assert!(moved.is_some_and(|m| dir.join(m).exists()));

@@ -32,11 +32,7 @@ pub fn init() {
     }
     let written = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     if let Ok(file) = OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = LOGGER.set(Mutex::new(RotatingLogger {
-            path,
-            file,
-            written,
-        }));
+        let _ = LOGGER.set(Mutex::new(RotatingLogger { path, file, written }));
     }
 
     let prev_hook = std::panic::take_hook();
@@ -121,10 +117,15 @@ mod tests {
 
     #[test]
     fn log_addresses_keep_only_the_host() {
-        assert_eq!(redact_url("http://tv.example.net/iptv/SECRETKEY/106/index.m3u8?t=1"), "http://tv.example.net/…");
-        assert_eq!(redact_url("https://user:pass@tv.example.org:8080/x.m3u?k=1"), "https://tv.example.org:8080/…");
+        assert_eq!(
+            redact_url("http://tv.example.net/iptv/SECRETKEY/106/index.m3u8?t=1"),
+            "http://tv.example.net/…"
+        );
+        assert_eq!(
+            redact_url("https://user:pass@tv.example.org:8080/x.m3u?k=1"),
+            "https://tv.example.org:8080/…"
+        );
         assert_eq!(redact_url("/home/me/my list.m3u"), "(local file)");
         assert!(!redact_url("http://h/secret?key=abc").contains("secret"));
     }
 }
-

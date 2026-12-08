@@ -35,7 +35,12 @@ impl IptiviApp {
             .sources
             .iter()
             .filter(|s| {
-                let host = s.m3u_location.split('/').nth(2).unwrap_or("").trim_start_matches("www.");
+                let host = s
+                    .m3u_location
+                    .split('/')
+                    .nth(2)
+                    .unwrap_or("")
+                    .trim_start_matches("www.");
                 s.name == "Playlist" || s.name == "Список каналов" || (!host.is_empty() && s.name == host)
             })
             .map(|s| (s.id, catalog_name_from_location(&s.m3u_location)))
@@ -58,7 +63,8 @@ impl IptiviApp {
         }
     }
     pub(super) fn active_catalog_info(&self) -> Option<&PlaylistSource> {
-        self.active_catalog.and_then(|id| self.sources.iter().find(|s| s.id == id))
+        self.active_catalog
+            .and_then(|id| self.sources.iter().find(|s| s.id == id))
     }
 
     /// "Zala" / "Мои каналы (список каналов)": name and kind in one short line.
@@ -78,14 +84,21 @@ impl IptiviApp {
             if let Some((pid, _)) = self.pending_delete {
                 self.sources.retain(|s| s.id != pid);
             }
-            if self.active_catalog.is_none_or(|id| !self.sources.iter().any(|s| s.id == id)) {
+            if self
+                .active_catalog
+                .is_none_or(|id| !self.sources.iter().any(|s| s.id == id))
+            {
                 self.active_catalog = self.sources.first().map(|s| s.id);
             }
             self.channels = guard.load_channels(self.active_catalog).unwrap_or_default();
         }
         // No "all channels" list: favorites if there are any, otherwise the choice of a group.
         let has_favorites = self.channels.iter().any(|c| c.is_favorite);
-        self.group_filter = if has_favorites { GroupFilter::Favorites } else { GroupFilter::All };
+        self.group_filter = if has_favorites {
+            GroupFilter::Favorites
+        } else {
+            GroupFilter::All
+        };
         self.show_group_picker = !has_favorites;
         self.rebuild_all_caches();
         self.refresh_epg_window();
@@ -125,7 +138,11 @@ impl IptiviApp {
         if self.sources.len() < 2 {
             return;
         }
-        let cur = self.sources.iter().position(|s| Some(s.id) == self.active_catalog).unwrap_or(0);
+        let cur = self
+            .sources
+            .iter()
+            .position(|s| Some(s.id) == self.active_catalog)
+            .unwrap_or(0);
         let next = self.sources[(cur + 1) % self.sources.len()].id;
         self.set_active_catalog(next);
     }
@@ -157,16 +174,11 @@ impl IptiviApp {
     pub(super) fn render_catalogs_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let form_shown = self.sources.is_empty() || self.editing_catalog.is_some() || self.add_form_open;
         settings_card("Списки каналов")
-            .child(
-                div()
-                    .text_lg()
-                    .text_color(rgb(HINT))
-                    .child(if self.sources.is_empty() {
-                        "Пока нет ни одного списка. Ссылку на список каналов даёт ваш провайдер."
-                    } else {
-                        "Можно добавить несколько списков и переключаться между ними."
-                    }),
-            )
+            .child(div().text_lg().text_color(rgb(HINT)).child(if self.sources.is_empty() {
+                "Пока нет ни одного списка. Ссылку на список каналов даёт ваш провайдер."
+            } else {
+                "Можно добавить несколько списков и переключаться между ними."
+            }))
             .children(self.sources.iter().map(|src| {
                 let id = src.id;
                 let active = self.active_catalog == Some(id);
@@ -280,7 +292,13 @@ impl IptiviApp {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(0xF8FAFC)).child(title))
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xF8FAFC))
+                            .child(title),
+                    )
                     .child(div().text_base().text_color(rgb(HINT)).child(hint)),
             )
             .child(
@@ -290,7 +308,11 @@ impl IptiviApp {
                     .text_lg()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(0x7DD3FC))
-                    .child(if open { "Скрыть ▲" } else { "Показать ▼" }),
+                    .child(if open {
+                        "Скрыть ▲"
+                    } else {
+                        "Показать ▼"
+                    }),
             )
     }
 
@@ -315,65 +337,62 @@ impl IptiviApp {
                     .children(self.cached_groups.iter().map(|(gname, count)| {
                         let shown = !self.hidden_groups.contains(gname);
                         let g = gname.clone();
-                        div()
-                            .w(if two { relative(0.5) } else { relative(1.0) })
-                            .p_1()
-                            .child(
-                                div()
-                                    .min_h(self.u(52.0))
-                                    .px_4()
-                                    .py_2()
-                                    .rounded_lg()
-                                    .bg(rgb(0x161D29))
-                                    .hover(|s| s.bg(rgb(0x1E2738)))
-                                    .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap_3()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.toggle_group_hidden(&g);
-                                            cx.notify();
+                        div().w(if two { relative(0.5) } else { relative(1.0) }).p_1().child(
+                            div()
+                                .min_h(self.u(52.0))
+                                .px_4()
+                                .py_2()
+                                .rounded_lg()
+                                .bg(rgb(0x161D29))
+                                .hover(|s| s.bg(rgb(0x1E2738)))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.toggle_group_hidden(&g);
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .w(self.u(30.0))
+                                        .h(self.u(30.0))
+                                        .flex_shrink_0()
+                                        .rounded_md()
+                                        .border_2()
+                                        .border_color(if shown { rgb(0x059669) } else { rgb(0x64748B) })
+                                        .bg(if shown { rgb(0x059669) } else { rgb(0x0B0E14) })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_lg()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(rgb(0xFFFFFF))
+                                        .child(if shown { "✓" } else { "" }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_lg()
+                                        .text_color(if shown { rgb(0xF8FAFC) } else { rgb(0xC0C8D2) })
+                                        .child({
+                                            // Providers send "новости": show it with a capital letter.
+                                            let mut cs = gname.chars();
+                                            cs.next()
+                                                .map(|f| f.to_uppercase().collect::<String>() + cs.as_str())
+                                                .unwrap_or_default()
                                         }),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(self.u(30.0))
-                                            .h(self.u(30.0))
-                                            .flex_shrink_0()
-                                            .rounded_md()
-                                            .border_2()
-                                            .border_color(if shown { rgb(0x059669) } else { rgb(0x64748B) })
-                                            .bg(if shown { rgb(0x059669) } else { rgb(0x0B0E14) })
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_lg()
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(rgb(0xFFFFFF))
-                                            .child(if shown { "✓" } else { "" }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_lg()
-                                            .text_color(if shown { rgb(0xF8FAFC) } else { rgb(0xC0C8D2) })
-                                            .child({
-                                                // Providers send "новости": show it with a capital letter.
-                                                let mut cs = gname.chars();
-                                                cs.next().map(|f| f.to_uppercase().collect::<String>() + cs.as_str()).unwrap_or_default()
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_base()
-                                            .text_color(rgb(HINT))
-                                            .child(if shown { count.to_string() } else { "скрыта".to_string() }),
-                                    ),
-                            )
+                                )
+                                .child(div().flex_shrink_0().text_base().text_color(rgb(HINT)).child(if shown {
+                                    count.to_string()
+                                } else {
+                                    "скрыта".to_string()
+                                })),
+                        )
                     })),
             )
             .into_any_element()
@@ -445,7 +464,15 @@ pub(super) fn choice_btn(
     chosen: bool,
     handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::Div {
-    big_btn(if chosen { format!("✓ {label}") } else { label.to_string() }, chosen, handler)
+    big_btn(
+        if chosen {
+            format!("✓ {label}")
+        } else {
+            label.to_string()
+        },
+        chosen,
+        handler,
+    )
 }
 
 #[cfg(test)]
@@ -454,7 +481,10 @@ mod tests {
 
     #[test]
     fn names_never_come_from_the_web_address() {
-        assert_eq!(name("http://www.example.com/playlists/abc123secret/p.m3u8"), "Мои каналы");
+        assert_eq!(
+            name("http://www.example.com/playlists/abc123secret/p.m3u8"),
+            "Мои каналы"
+        );
         assert_eq!(name("https://user:pass@tv.example.org/x.m3u"), "Мои каналы");
         assert_eq!(name("/home/me/Documents/my tv.m3u"), "my tv");
         assert_eq!(name(""), "Мои каналы");

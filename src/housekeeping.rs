@@ -43,11 +43,7 @@ pub fn remove_stale_staging(db_path: &Path) -> u64 {
     name.push(".staging");
     let p = PathBuf::from(name);
     let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-    if std::fs::remove_file(&p).is_ok() {
-        size
-    } else {
-        0
-    }
+    if std::fs::remove_file(&p).is_ok() { size } else { 0 }
 }
 
 /// Worth rewriting the database file: more than half of it is free pages AND that is a lot of disk.
@@ -74,7 +70,9 @@ pub fn pause_cap_mb(configured_mb: u32, free_bytes: Option<u64>) -> u32 {
     const RESERVE_MB: u64 = 2048;
     const CEILING_MB: u64 = 4096;
     let configured = u64::from(configured_mb.max(32));
-    let Some(free) = free_bytes else { return configured as u32 };
+    let Some(free) = free_bytes else {
+        return configured as u32;
+    };
     let free_mb = free / (1024 * 1024);
     let room = free_mb.saturating_sub(RESERVE_MB) * 2 / 3;
     if room < 128 {

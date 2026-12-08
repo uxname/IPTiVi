@@ -125,12 +125,18 @@ pub fn facts(
 
     let day_secs: i64 = log.iter().filter(|w| day(w.1) == today).map(secs_of).sum();
     if day_secs > 0 {
-        out.push(Fact { title: "Сегодня", body: format!("Вы смотрели телевизор {}", duration_words(day_secs)) });
+        out.push(Fact {
+            title: "Сегодня",
+            body: format!("Вы смотрели телевизор {}", duration_words(day_secs)),
+        });
     }
     let week: Vec<&Watch> = log.iter().filter(|w| today - day(w.1) < 7).collect();
     let week_secs: i64 = week.iter().map(|w| secs_of(w)).sum();
     if week_secs > day_secs && week_secs > 0 {
-        out.push(Fact { title: "За неделю", body: format!("Вы провели у телевизора {}", duration_words(week_secs)) });
+        out.push(Fact {
+            title: "За неделю",
+            body: format!("Вы провели у телевизора {}", duration_words(week_secs)),
+        });
     }
     let mut per_channel: HashMap<&str, i64> = HashMap::new();
     for w in &week {
@@ -141,18 +147,27 @@ pub fn facts(
         .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
     {
         if let Some(name) = name_of(url) {
-            out.push(Fact { title: "Любимый канал недели", body: name });
+            out.push(Fact {
+                title: "Любимый канал недели",
+                body: name,
+            });
         }
     }
     if per_channel.len() >= 2 {
-        out.push(Fact { title: "Разнообразие", body: format!("За неделю вы посмотрели {} разных каналов", per_channel.len()) });
+        out.push(Fact {
+            title: "Разнообразие",
+            body: format!("За неделю вы посмотрели {} разных каналов", per_channel.len()),
+        });
     }
     let mut by_part: HashMap<&'static str, i64> = HashMap::new();
     for w in log {
         *by_part.entry(daypart(w.2)).or_insert(0) += secs_of(w);
     }
     if let Some((part, _)) = by_part.iter().max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0))) {
-        out.push(Fact { title: "Любимое время", body: format!("Чаще всего вы смотрите {part}") });
+        out.push(Fact {
+            title: "Любимое время",
+            body: format!("Чаще всего вы смотрите {part}"),
+        });
     }
     // Days in a row, counting back from today (or from yesterday if today has no viewing yet).
     let days: std::collections::HashSet<i64> = log.iter().map(|w| day(w.1)).collect();
@@ -163,7 +178,13 @@ pub fn facts(
         d -= 1;
     }
     if streak >= 2 {
-        out.push(Fact { title: "Серия", body: format!("{streak} {} подряд вы смотрите телевизор", plural(streak, "день", "дня", "дней")) });
+        out.push(Fact {
+            title: "Серия",
+            body: format!(
+                "{streak} {} подряд вы смотрите телевизор",
+                plural(streak, "день", "дня", "дней")
+            ),
+        });
     }
     if channels > 0 {
         let body = if with_archive > 0 {
@@ -171,7 +192,10 @@ pub fn facts(
         } else {
             format!("{channels} каналов")
         };
-        out.push(Fact { title: "В каталоге", body });
+        out.push(Fact {
+            title: "В каталоге",
+            body,
+        });
     }
     out
 }
@@ -263,9 +287,13 @@ pub fn shelf_layout(kind: Shelf, cols: usize, tile_w: f32, k: f32, low: bool) ->
 pub fn snap_scroll(tops: &[f32], off: f32, page: f32, max: f32, down: bool) -> f32 {
     let near = tops.iter().copied();
     let target = if down {
-        near.filter(|&t| t > off + 4.0 && t <= off + page).reduce(f32::max).unwrap_or(off + page)
+        near.filter(|&t| t > off + 4.0 && t <= off + page)
+            .reduce(f32::max)
+            .unwrap_or(off + page)
     } else {
-        near.filter(|&t| t < off - 4.0 && t >= off - page).reduce(f32::min).unwrap_or(off - page)
+        near.filter(|&t| t < off - 4.0 && t >= off - page)
+            .reduce(f32::min)
+            .unwrap_or(off - page)
     };
     target.clamp(0.0, max.max(0.0))
 }
@@ -425,10 +453,20 @@ mod tests {
             let (cols, t) = grid_layout(w, k);
             let row_w = cols as f32 * t + (cols - 1) as f32 * GRID_GAP * k;
             assert!(row_w + GRID_SIDE * k <= w + 0.01, "{w}");
-            for s in [Shelf::Resume, Shelf::Favorites, Shelf::Typical, Shelf::Frequent, Shelf::New, Shelf::Facts] {
+            for s in [
+                Shelf::Resume,
+                Shelf::Favorites,
+                Shelf::Typical,
+                Shelf::Frequent,
+                Shelf::New,
+                Shelf::Facts,
+            ] {
                 let (n, tw, th) = shelf_layout(s, cols, t, k, low);
                 assert!(n >= 1 && th > 0.0);
-                assert!(n as f32 * tw + (n - 1) as f32 * GRID_GAP * k <= row_w + 0.01, "{w} {s:?}");
+                assert!(
+                    n as f32 * tw + (n - 1) as f32 * GRID_GAP * k <= row_w + 0.01,
+                    "{w} {s:?}"
+                );
             }
             // the poster is wider than a plain tile, the squares are smaller and more per line
             assert!(shelf_layout(Shelf::Resume, cols, t, k, low).1 > t * 1.5);
@@ -440,7 +478,9 @@ mod tests {
         }
         // a low window gets a poster lower than a plain tile
         let (cols, t) = grid_layout(960.0, 1.0);
-        assert!(shelf_layout(Shelf::Resume, cols, t, 1.0, true).2 < shelf_layout(Shelf::Favorites, cols, t, 1.0, true).2);
+        assert!(
+            shelf_layout(Shelf::Resume, cols, t, 1.0, true).2 < shelf_layout(Shelf::Favorites, cols, t, 1.0, true).2
+        );
     }
 
     #[test]

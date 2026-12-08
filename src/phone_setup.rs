@@ -44,9 +44,7 @@ impl PhoneSetup {
         let ip = local_ip().ok_or("Нет подключения к домашней сети")?;
         // Only on the chosen home-network card, not on VPN or docker cards.
         let listener = TcpListener::bind((ip, 0)).map_err(|e| format!("Не удалось открыть порт: {e}"))?;
-        listener
-            .set_nonblocking(true)
-            .map_err(|e| format!("Порт: {e}"))?;
+        listener.set_nonblocking(true).map_err(|e| format!("Порт: {e}"))?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let token = random_token();
         let url = format!("http://{ip}:{port}/{token}");
@@ -59,7 +57,13 @@ impl PhoneSetup {
             serve(listener, &token, Arc::new(catalogs), &stop2, &received2);
             alive2.store(false, Ordering::SeqCst);
         });
-        Ok(Self { url, started: Instant::now(), stop, alive, received })
+        Ok(Self {
+            url,
+            started: Instant::now(),
+            stop,
+            alive,
+            received,
+        })
     }
 
     /// The page still answers (the screen shows "time is up" otherwise).
@@ -91,7 +95,17 @@ impl Drop for PhoneSetup {
 /// and prefers 192.168.x.x, then 172.16-31.x.x, then 10.x.x.x.
 pub fn pick_home_ip(cards: &[(String, Ipv4Addr)]) -> Option<Ipv4Addr> {
     const VIRTUAL: [&str; 11] = [
-        "lo", "tun", "tap", "wg", "docker", "br-", "veth", "virbr", "vmnet", "tailscale", "zt",
+        "lo",
+        "tun",
+        "tap",
+        "wg",
+        "docker",
+        "br-",
+        "veth",
+        "virbr",
+        "vmnet",
+        "tailscale",
+        "zt",
     ];
     let rank = |ip: &Ipv4Addr| {
         let o = ip.octets();
@@ -104,9 +118,7 @@ pub fn pick_home_ip(cards: &[(String, Ipv4Addr)]) -> Option<Ipv4Addr> {
     };
     cards
         .iter()
-        .filter(|(name, ip)| {
-            !VIRTUAL.iter().any(|p| name.starts_with(p)) && !ip.is_loopback() && !ip.is_link_local()
-        })
+        .filter(|(name, ip)| !VIRTUAL.iter().any(|p| name.starts_with(p)) && !ip.is_loopback() && !ip.is_link_local())
         .map(|(_, ip)| *ip)
         .min_by_key(rank)
 }
@@ -168,7 +180,10 @@ fn random_token() -> String {
             *b = (n >> (i * 5)) as u8;
         }
     }
-    bytes.iter().map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char).collect()
+    bytes
+        .iter()
+        .map(|b| ALPHABET[*b as usize % ALPHABET.len()] as char)
+        .collect()
 }
 
 /// Handles every connection in its own thread (at most `MAX_CONNECTIONS` at once), so one stuck
@@ -329,12 +344,26 @@ fn respond(raw: &[u8], token: &str, catalogs: &[(i64, String)]) -> Reply {
                 },
             };
             if !valid_location(&m3u) {
-                return Reply::Bad(form_page(catalogs, Some("Вставьте ссылку на список каналов: она начинается с http:// или https://")));
+                return Reply::Bad(form_page(
+                    catalogs,
+                    Some("Вставьте ссылку на список каналов: она начинается с http:// или https://"),
+                ));
             }
             if !xmltv.is_empty() && !valid_location(&xmltv) {
-                return Reply::Bad(form_page(catalogs, Some("Ссылка на телепрограмму должна начинаться с http:// или https://")));
+                return Reply::Bad(form_page(
+                    catalogs,
+                    Some("Ссылка на телепрограмму должна начинаться с http:// или https://"),
+                ));
             }
-            Reply::Done(Received { name, target, m3u, xmltv }, done_page())
+            Reply::Done(
+                Received {
+                    name,
+                    target,
+                    m3u,
+                    xmltv,
+                },
+                done_page(),
+            )
         }
         _ => Reply::NotFound,
     }
@@ -386,7 +415,10 @@ fn url_decode(s: &str) -> String {
 }
 
 fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn form_page(catalogs: &[(i64, String)], error: Option<&str>) -> String {
@@ -487,14 +519,23 @@ mod tests {
     fn wrong_secret_or_method_gets_404() {
         assert_eq!(respond(b"GET /nope HTTP/1.1\r\n\r\n", "abc", &cats()), Reply::NotFound);
         assert_eq!(respond(b"GET / HTTP/1.1\r\n\r\n", "abc", &cats()), Reply::NotFound);
-        assert_eq!(respond(b"DELETE /abc HTTP/1.1\r\n\r\n", "abc", &cats()), Reply::NotFound);
+        assert_eq!(
+            respond(b"DELETE /abc HTTP/1.1\r\n\r\n", "abc", &cats()),
+            Reply::NotFound
+        );
         assert_eq!(respond(b"garbage", "abc", &cats()), Reply::NotFound);
     }
 
     #[test]
     fn right_secret_serves_the_form() {
-        assert!(matches!(respond(b"GET /abc HTTP/1.1\r\n\r\n", "abc", &cats()), Reply::Page(_)));
-        assert!(matches!(respond(b"GET /abc/ HTTP/1.1\r\n\r\n", "abc", &cats()), Reply::Page(_)));
+        assert!(matches!(
+            respond(b"GET /abc HTTP/1.1\r\n\r\n", "abc", &cats()),
+            Reply::Page(_)
+        ));
+        assert!(matches!(
+            respond(b"GET /abc/ HTTP/1.1\r\n\r\n", "abc", &cats()),
+            Reply::Page(_)
+        ));
     }
 
     #[test]
@@ -512,11 +553,23 @@ mod tests {
                 done_page()
             )
         );
-        for bad in ["m3u=%2Fetc%2Fpasswd", "m3u=file%3A%2F%2F%2Fetc%2Fpasswd", "m3u=", "m3u=http%3A%2F%2F"] {
-            assert!(matches!(respond(&post("/abc", bad), "abc", &cats()), Reply::Bad(_)), "{bad}");
+        for bad in [
+            "m3u=%2Fetc%2Fpasswd",
+            "m3u=file%3A%2F%2F%2Fetc%2Fpasswd",
+            "m3u=",
+            "m3u=http%3A%2F%2F",
+        ] {
+            assert!(
+                matches!(respond(&post("/abc", bad), "abc", &cats()), Reply::Bad(_)),
+                "{bad}"
+            );
         }
         assert!(matches!(
-            respond(&post("/abc", "m3u=http%3A%2F%2Fx.tv%2Fp&xmltv=ftp%3A%2F%2Fy"), "abc", &cats()),
+            respond(
+                &post("/abc", "m3u=http%3A%2F%2Fx.tv%2Fp&xmltv=ftp%3A%2F%2Fy"),
+                "abc",
+                &cats()
+            ),
             Reply::Bad(_)
         ));
     }
@@ -547,7 +600,10 @@ mod tests {
         ];
         assert_eq!(pick_home_ip(&cards), Some(Ipv4Addr::new(192, 168, 1, 40)));
         assert_eq!(pick_home_ip(&cards[..3]), None);
-        assert_eq!(pick_home_ip(&[c("eth0", [10, 1, 2, 3])]), Some(Ipv4Addr::new(10, 1, 2, 3)));
+        assert_eq!(
+            pick_home_ip(&[c("eth0", [10, 1, 2, 3])]),
+            Some(Ipv4Addr::new(10, 1, 2, 3))
+        );
     }
 
     #[test]
@@ -561,7 +617,8 @@ mod tests {
         let t = std::thread::spawn(move || serve(listener, "tok", Arc::new(vec![(1, "Дом".to_string())]), &s2, &g2));
 
         let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        c.write_all(&post("/tok", "target=1&m3u=http%3A%2F%2Fa.tv%2Fp&xmltv=")).unwrap();
+        c.write_all(&post("/tok", "target=1&m3u=http%3A%2F%2Fa.tv%2Fp&xmltv="))
+            .unwrap();
         let mut resp = String::new();
         c.read_to_string(&mut resp).unwrap();
         assert!(resp.starts_with("HTTP/1.1 200"));
@@ -580,4 +637,3 @@ mod tests {
         assert_eq!(url_decode("%2b"), "+");
     }
 }
-

@@ -76,9 +76,19 @@ impl IptiviApp {
         let notice = self.home_notice.clone().unwrap_or_default();
         let ok = notice.starts_with(super::IMPORT_OK);
         let (mark, mark_bg, title, text) = if loading {
-            ("", rgb(0x1D4ED8), "Ссылка получена", format!("{}\nЭто может занять минуту.", self.import_status_text()))
+            (
+                "",
+                rgb(0x1D4ED8),
+                "Ссылка получена",
+                format!("{}\nЭто может занять минуту.", self.import_status_text()),
+            )
         } else if ok {
-            ("✓", rgb(0x059669), "Список добавлен", notice.trim_start_matches(super::IMPORT_OK).trim().to_string())
+            (
+                "✓",
+                rgb(0x059669),
+                "Список добавлен",
+                notice.trim_start_matches(super::IMPORT_OK).trim().to_string(),
+            )
         } else {
             ("!", rgb(0xB91C1C), "Не получилось", notice)
         };
@@ -124,18 +134,26 @@ impl IptiviApp {
                         .gap_4()
                         .when(ok, |d| {
                             d.child(
-                                big_btn("Готово", true, cx.listener(|this, _, _, cx| {
-                                    this.close_phone_setup();
-                                    cx.notify();
-                                }))
+                                big_btn(
+                                    "Готово",
+                                    true,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.close_phone_setup();
+                                        cx.notify();
+                                    }),
+                                )
                                 .min_w(self.u(240.0)),
                             )
                         })
                         .when(!ok, |d| {
-                            d.child(big_btn("Попробовать снова", true, cx.listener(|this, _, _, cx| {
-                                this.open_phone_setup();
-                                cx.notify();
-                            })))
+                            d.child(big_btn(
+                                "Попробовать снова",
+                                true,
+                                cx.listener(|this, _, _, cx| {
+                                    this.open_phone_setup();
+                                    cx.notify();
+                                }),
+                            ))
                         }),
                 )
             })
@@ -150,7 +168,14 @@ impl IptiviApp {
         let wide = base_w >= 1600.0;
         let small = base_w < 1100.0;
         // Whole pixels: fractional modules leave hairlines between them.
-        let cell = ((if wide { 12.0 } else if small { 7.0 } else { CELL }) * self.ui_k).round();
+        let cell = ((if wide {
+            12.0
+        } else if small {
+            7.0
+        } else {
+            CELL
+        }) * self.ui_k)
+            .round();
         let step = move |n: &'static str, text: &'static str| {
             div()
                 .min_w_0()
@@ -199,11 +224,11 @@ impl IptiviApp {
                 .flex_col()
                 .children((0..w).map(|y| {
                     div().flex().children((0..w).map(move |x| {
-                        div()
-                            .w(px(cell))
-                            .h(px(cell))
-                            .flex_shrink_0()
-                            .bg(if q.dark[y * w + x] { rgb(0x000000) } else { rgb(0xFFFFFF) })
+                        div().w(px(cell)).h(px(cell)).flex_shrink_0().bg(if q.dark[y * w + x] {
+                            rgb(0x000000)
+                        } else {
+                            rgb(0xFFFFFF)
+                        })
                     }))
                 }));
             // Everything right of the code is aligned to one left edge.
@@ -264,10 +289,14 @@ impl IptiviApp {
                             .unwrap_or_else(|| "Не удалось подготовить настройку с телефона".to_string()),
                     ),
                 )
-                .child(big_btn("Попробовать снова", true, cx.listener(|this, _, _, cx| {
-                    this.open_phone_setup();
-                    cx.notify();
-                })))
+                .child(big_btn(
+                    "Попробовать снова",
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        this.open_phone_setup();
+                        cx.notify();
+                    }),
+                ))
                 .into_any_element()
         };
 

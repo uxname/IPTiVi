@@ -20,18 +20,17 @@ const CAPTION: u32 = 0xC0C8D2;
 use crate::catchup::{build_catchup_url, build_catchup_url_at};
 use crate::db::Database;
 use crate::icons;
-use crate::textedit;
 use crate::logger;
 use crate::logos::{LogoCache, default_cache_dir};
 use crate::models::{Channel, EpgProgram, PlaylistSource};
 use crate::player::{MpvEngine, X11VideoSurface};
 use crate::search::{GroupFilter, extract_groups, filter_channel_indices};
+use crate::textedit;
 use chrono::{DateTime, Local, Utc};
 use flate2::read::GzDecoder;
 use gpui::{
-    App, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton, Render,
-    ScrollHandle, ScrollStrategy, SharedString, UniformListScrollHandle, Window,
-    div, img, prelude::*, px, relative, rgb, svg, uniform_list,
+    App, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, MouseButton, Render, ScrollHandle, ScrollStrategy,
+    SharedString, UniformListScrollHandle, Window, div, img, prelude::*, px, relative, rgb, svg, uniform_list,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::{HashMap, HashSet};
@@ -316,7 +315,11 @@ impl IptiviApp {
             search_query: String::new(),
             active_view: match init_view {
                 Some("epg") => ActiveView::EpgGrid,
-                Some("settings") | Some("settings-all") | Some("settings-groups") | Some("settings-form") | Some("settings-form-long") => ActiveView::Settings,
+                Some("settings")
+                | Some("settings-all")
+                | Some("settings-groups")
+                | Some("settings-form")
+                | Some("settings-form-long") => ActiveView::Settings,
                 Some("home") => ActiveView::Home,
                 Some("player" | "player-pause" | "player-full") => ActiveView::Player,
                 _ if home_cfg.start_on_home => ActiveView::Home,
@@ -446,7 +449,13 @@ impl IptiviApp {
                 "Не удалось открыть файл с данными. Плеер работает, но список каналов добавить и сохранить настройки сейчас нельзя."
                     .to_string(),
             );
-        } else if app.db.lock().ok().and_then(|g| g.get_setting("db_recovered")).is_some_and(|v| !v.is_empty()) {
+        } else if app
+            .db
+            .lock()
+            .ok()
+            .and_then(|g| g.get_setting("db_recovered"))
+            .is_some_and(|v| !v.is_empty())
+        {
             app.home_notice = Some(
                 "Файл с данными был повреждён и отложен в сторону. Создан новый: добавьте список каналов заново (Настройки)."
                     .to_string(),
@@ -477,7 +486,10 @@ impl IptiviApp {
             // Invented long address, caret in the middle and a selection: to look at the field.
             app.add_form_open = true;
             app.settings_scroll.scroll_to_item(1);
-            app.m3u_input = format!("http://example.test/playlists/{}/playlist.m3u8", "0123456789abcdef".repeat(8));
+            app.m3u_input = format!(
+                "http://example.test/playlists/{}/playlist.m3u8",
+                "0123456789abcdef".repeat(8)
+            );
             app.catalog_name_input = "Мои каналы".to_string();
             app.focused_input = FocusedInput::M3uInput;
             app.input_cursor = 120;
@@ -596,9 +608,7 @@ impl IptiviApp {
                                 app.probe_live_anchor(&ch);
                             }
                         }
-                        if snap.buffering != app.last_buffering
-                            || snap.reconnecting != app.last_reconnecting
-                        {
+                        if snap.buffering != app.last_buffering || snap.reconnecting != app.last_reconnecting {
                             if snap.buffering && !app.last_buffering {
                                 app.buffering_since = Some(std::time::Instant::now());
                             } else if !snap.buffering {
@@ -614,11 +624,7 @@ impl IptiviApp {
                     }
 
                     let playing_seekable = app.is_playing_archive
-                        && app
-                            .mpv
-                            .as_ref()
-                            .map(|m| m.playback_progress().1 > 1.0)
-                            .unwrap_or(false);
+                        && app.mpv.as_ref().map(|m| m.playback_progress().1 > 1.0).unwrap_or(false);
                     if imported
                         || net_changed
                         || delete_expired
@@ -734,8 +740,10 @@ impl IptiviApp {
         let Some(surface) = &self.x11_surface else {
             return;
         };
-        if matches!(self.active_view, ActiveView::Settings | ActiveView::Home | ActiveView::Phone)
-            || (self.active_view == ActiveView::EpgGrid && self.epg_is_expanded())
+        if matches!(
+            self.active_view,
+            ActiveView::Settings | ActiveView::Home | ActiveView::Phone
+        ) || (self.active_view == ActiveView::EpgGrid && self.epg_is_expanded())
         {
             surface.set_bounds(0, 0, 1, 1, false, 0);
             return;
@@ -753,7 +761,11 @@ impl IptiviApp {
             let (w, h) = Self::epg_video_size(win_w_logical, win_h_logical, sidebar_logical, self.ui_k);
             ((w * scale).max(1.0) as u32, (h * scale).max(1.0) as u32)
         } else {
-            let bottom_h = if self.fullscreen { 0 } else { (self.bar_h() * scale) as i32 };
+            let bottom_h = if self.fullscreen {
+                0
+            } else {
+                (self.bar_h() * scale) as i32
+            };
             ((win_w - sidebar_w).max(1) as u32, (win_h - bottom_h).max(1) as u32)
         };
         // In full screen the control bar is drawn over the picture while the controls are shown.
@@ -773,11 +785,7 @@ impl IptiviApp {
     }
 
     fn rebuild_all_caches(&mut self) {
-        self.cached_initials = self
-            .channels
-            .iter()
-            .map(|c| channel_initials(&c.name))
-            .collect();
+        self.cached_initials = self.channels.iter().map(|c| channel_initials(&c.name)).collect();
         self.cached_groups = extract_groups(&self.channels);
         self.rebuild_filtered_cache();
     }
@@ -832,19 +840,14 @@ impl IptiviApp {
                 .channel_epg
                 .iter()
                 .position(|p| p.start_ts + shift_secs <= now && p.end_ts + shift_secs > now)
-                .or_else(|| {
-                    self.channel_epg
-                        .iter()
-                        .position(|p| p.start_ts + shift_secs > now)
-                })
+                .or_else(|| self.channel_epg.iter().position(|p| p.start_ts + shift_secs > now))
                 .unwrap_or(self.channel_epg.len().saturating_sub(1));
             // The top of a row sits exactly at the top of the list, so no row is cut in half;
             // two earlier programmes stay visible above the current one.
             self.epg_scroll_handle
                 .scroll_to_item(target_idx.saturating_sub(2), ScrollStrategy::Top);
         } else {
-            self.epg_scroll_handle
-                .scroll_to_item(0, ScrollStrategy::Top);
+            self.epg_scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
         }
     }
 
@@ -910,9 +913,7 @@ impl IptiviApp {
             format!("http://{base}")
         };
         let (user, pass) = (pct_encode(user), pct_encode(pass));
-        self.m3u_input = format!(
-            "{normalized_base}/get.php?username={user}&password={pass}&type=m3u_plus&output=ts"
-        );
+        self.m3u_input = format!("{normalized_base}/get.php?username={user}&password={pass}&type=m3u_plus&output=ts");
         self.xmltv_input = format!("{normalized_base}/xmltv.php?username={user}&password={pass}");
         self.start_import();
     }
@@ -965,11 +966,7 @@ impl IptiviApp {
         }
         let cur_idx = self
             .selected_channel_id
-            .and_then(|id| {
-                self.cached_filtered
-                    .iter()
-                    .position(|&idx| self.channels[idx].id == id)
-            })
+            .and_then(|id| self.cached_filtered.iter().position(|&idx| self.channels[idx].id == id))
             .unwrap_or(0);
         let len = self.cached_filtered.len() as isize;
         let next_idx = ((cur_idx as isize + delta).rem_euclid(len)) as usize;
@@ -1061,7 +1058,8 @@ impl IptiviApp {
         let wall = self.archive_wall_pos();
         let range = self.mpv.as_ref().and_then(|m| {
             let pos = m.playback_progress().0;
-            m.seekable_range().map(|(s, e)| ((pos - s).max(0.0), (e - pos).max(0.0)))
+            m.seekable_range()
+                .map(|(s, e)| ((pos - s).max(0.0), (e - pos).max(0.0)))
         });
         let state = SeekState {
             archive: self.is_playing_archive,
@@ -1079,7 +1077,8 @@ impl IptiviApp {
     }
 
     fn selected_channel_ref(&self) -> Option<&Channel> {
-        self.selected_channel_id.and_then(|id| self.channels.iter().find(|c| c.id == id))
+        self.selected_channel_id
+            .and_then(|id| self.channels.iter().find(|c| c.id == id))
     }
 
     /// Adds the channel being watched to the favorites, or removes it (key S, button in the bar).
@@ -1163,25 +1162,18 @@ impl IptiviApp {
             return;
         }
         let acceptable = |loc: &str| {
-            loc.is_empty()
-                || crate::phone_setup::valid_location(loc)
-                || std::path::Path::new(loc).is_file()
+            loc.is_empty() || crate::phone_setup::valid_location(loc) || std::path::Path::new(loc).is_file()
         };
         if !acceptable(&m3u_loc) || !acceptable(&xml_loc) {
-            self.settings_notice = Some(
-                "Адрес должен начинаться с http:// или https://, либо указывать на существующий файл".to_string(),
-            );
+            self.settings_notice =
+                Some("Адрес должен начинаться с http:// или https://, либо указывать на существующий файл".to_string());
             return;
         }
         let editing = self.editing_catalog;
         // Adding the same address again would silently rename the existing list.
-        if editing.is_none()
-            && !m3u_loc.is_empty()
-            && self.sources.iter().any(|s| s.m3u_location == m3u_loc)
-        {
-            self.settings_notice = Some(
-                "Такой список уже добавлен. Чтобы поменять его, нажмите «Изменить» рядом с ним".to_string(),
-            );
+        if editing.is_none() && !m3u_loc.is_empty() && self.sources.iter().any(|s| s.m3u_location == m3u_loc) {
+            self.settings_notice =
+                Some("Такой список уже добавлен. Чтобы поменять его, нажмите «Изменить» рядом с ним".to_string());
             return;
         }
         let name = {
@@ -1222,10 +1214,7 @@ impl IptiviApp {
                 let mut auto_epg: Option<String> = None;
 
                 // Own connection: the UI-thread connection stays free during the download.
-                let mut idb = db
-                    .lock()
-                    .map_err(|_| "DB lock error".to_string())?
-                    .reopen()?;
+                let mut idb = db.lock().map_err(|_| "DB lock error".to_string())?.reopen()?;
 
                 let mut import_sid = 0i64;
                 if !m3u_loc.is_empty() {
@@ -1242,11 +1231,7 @@ impl IptiviApp {
                     msg_parts.push(format!("Добавлено каналов: {count}"));
                 }
 
-                let effective_xml = if !xml_loc.is_empty() {
-                    Some(xml_loc)
-                } else {
-                    auto_epg
-                };
+                let effective_xml = if !xml_loc.is_empty() { Some(xml_loc) } else { auto_epg };
                 if let Some(epg) = effective_xml {
                     stage.store(1, Ordering::Relaxed);
                     let reader = open_location_reader(&epg, MAX_XMLTV_BYTES)?;
@@ -1273,11 +1258,7 @@ impl IptiviApp {
     }
 
     fn poll_import_result(&mut self) -> bool {
-        let taken = self
-            .import_result
-            .lock()
-            .ok()
-            .and_then(|mut slot| slot.take());
+        let taken = self.import_result.lock().ok().and_then(|mut slot| slot.take());
         let Some(res) = taken else {
             return false;
         };
@@ -1295,7 +1276,12 @@ impl IptiviApp {
                 // an automatic refresh must not move anybody away from what they are doing.
                 let loaded = self.m3u_input.trim().to_string();
                 let target = manual
-                    .then(|| self.sources.iter().find(|s| !loaded.is_empty() && s.m3u_location == loaded).map(|s| s.id))
+                    .then(|| {
+                        self.sources
+                            .iter()
+                            .find(|s| !loaded.is_empty() && s.m3u_location == loaded)
+                            .map(|s| s.id)
+                    })
                     .flatten();
                 let on_phone = self.active_view == ActiveView::Phone;
                 match target {
@@ -1390,10 +1376,7 @@ impl IptiviApp {
             logger::log_info(&format!("Auto-refreshing playlist: {}", logger::redact_url(&m3u_loc)));
             std::thread::spawn(move || {
                 let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
-                    let mut idb = db
-                        .lock()
-                        .map_err(|_| "DB lock error".to_string())?
-                        .reopen()?;
+                    let mut idb = db.lock().map_err(|_| "DB lock error".to_string())?.reopen()?;
                     let reader = open_location_reader(&m3u_loc, MAX_M3U_BYTES)?;
                     let sid = idb.upsert_source(&src_name, &m3u_loc, &xml_loc, Self::now_ts())?;
                     let (count, auto_epg) = idb.import_m3u_atomic(sid, reader)?;
@@ -1570,9 +1553,7 @@ impl IptiviApp {
             let mods = &event.keystroke.modifiers;
 
             // Clipboard paste: Ctrl+V, Ctrl+Shift+V, or Shift+Insert
-            if (mods.control && key.eq_ignore_ascii_case("v"))
-                || (mods.shift && key == "insert")
-            {
+            if (mods.control && key.eq_ignore_ascii_case("v")) || (mods.shift && key == "insert") {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
                     self.paste_into_focused(&text);
                 }
@@ -1701,8 +1682,7 @@ impl IptiviApp {
             if self.channel_num_buf.len() >= 3 {
                 self.commit_channel_number();
             } else {
-                self.channel_num_deadline =
-                    Some(std::time::Instant::now() + Duration::from_millis(1200));
+                self.channel_num_deadline = Some(std::time::Instant::now() + Duration::from_millis(1200));
                 self.status_msg = format!("Канал №: {}_", self.channel_num_buf);
             }
             cx.notify();
@@ -1821,36 +1801,34 @@ impl<R: Read> Read for LimitedRead<R> {
 }
 
 pub(crate) fn open_location_reader(loc: &str, max_bytes: u64) -> Result<Box<dyn BufRead + Send>, String> {
-    let raw_reader: Box<dyn Read + Send> =
-        if loc.starts_with("http://") || loc.starts_with("https://") {
-            let agent: ureq::Agent = ureq::Agent::config_builder()
-                .tls_config(crate::net::tls())
-                .timeout_connect(Some(Duration::from_secs(15)))
-                .timeout_recv_response(Some(Duration::from_secs(30)))
-                .timeout_per_read(Some(Duration::from_secs(20)))
-                .build()
-                .into();
-            let mut last_err = String::new();
-            let mut resp = None;
-            for attempt in 0..3u64 {
-                if attempt > 0 {
-                    std::thread::sleep(Duration::from_secs(2 * attempt));
-                }
-                match agent.get(loc).call() {
-                    Ok(r) => {
-                        resp = Some(r);
-                        break;
-                    }
-                    Err(e) => last_err = e.to_string(),
-                }
+    let raw_reader: Box<dyn Read + Send> = if loc.starts_with("http://") || loc.starts_with("https://") {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .tls_config(crate::net::tls())
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_recv_response(Some(Duration::from_secs(30)))
+            .timeout_per_read(Some(Duration::from_secs(20)))
+            .build()
+            .into();
+        let mut last_err = String::new();
+        let mut resp = None;
+        for attempt in 0..3u64 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_secs(2 * attempt));
             }
-            let resp = resp.ok_or_else(|| format!("Нет связи с сервером ({last_err})"))?;
-            Box::new(resp.into_body().into_reader())
-        } else {
-            let file =
-                File::open(PathBuf::from(loc)).map_err(|e| format!("File open error ({loc}): {e}"))?;
-            Box::new(file)
-        };
+            match agent.get(loc).call() {
+                Ok(r) => {
+                    resp = Some(r);
+                    break;
+                }
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        let resp = resp.ok_or_else(|| format!("Нет связи с сервером ({last_err})"))?;
+        Box::new(resp.into_body().into_reader())
+    } else {
+        let file = File::open(PathBuf::from(loc)).map_err(|e| format!("File open error ({loc}): {e}"))?;
+        Box::new(file)
+    };
 
     let mut buf = BufReader::with_capacity(64 * 1024, raw_reader);
     let is_gzip = buf
@@ -1863,12 +1841,18 @@ pub(crate) fn open_location_reader(loc: &str, max_bytes: u64) -> Result<Box<dyn 
     if is_gzip {
         Ok(Box::new(BufReader::with_capacity(
             64 * 1024,
-            LimitedRead { inner: GzDecoder::new(buf), left: max_bytes },
+            LimitedRead {
+                inner: GzDecoder::new(buf),
+                left: max_bytes,
+            },
         )))
     } else {
         Ok(Box::new(BufReader::with_capacity(
             64 * 1024,
-            LimitedRead { inner: buf, left: max_bytes },
+            LimitedRead {
+                inner: buf,
+                left: max_bytes,
+            },
         )))
     }
 }
@@ -1896,8 +1880,7 @@ impl Render for IptiviApp {
         self.sync_captions(window);
 
         let selected_id = self.selected_channel_id;
-        let selected_channel = selected_id
-            .and_then(|id| self.channels.iter().find(|c| c.id == id));
+        let selected_channel = selected_id.and_then(|id| self.channels.iter().find(|c| c.id == id));
 
         let (now_prog, _, prog_pct) = selected_channel
             .map(|ch| self.current_and_next(ch))
@@ -1983,10 +1966,15 @@ impl Render for IptiviApp {
                     }),
             )
             .when_some(
-                (!matches!(self.active_view, ActiveView::Home | ActiveView::Phone | ActiveView::Settings) && !(self.active_view == ActiveView::EpgGrid && self.epg_is_expanded()) && (!self.fullscreen || self.osd_visible)).then(|| {
-                    self.render_bottom_bar(selected_channel, now_prog, prog_pct, win_w, cx)
-                        .into_any_element()
-                }),
+                (!matches!(
+                    self.active_view,
+                    ActiveView::Home | ActiveView::Phone | ActiveView::Settings
+                ) && !(self.active_view == ActiveView::EpgGrid && self.epg_is_expanded())
+                    && (!self.fullscreen || self.osd_visible))
+                    .then(|| {
+                        self.render_bottom_bar(selected_channel, now_prog, prog_pct, win_w, cx)
+                            .into_any_element()
+                    }),
                 |root, bar| {
                     let overlay = self.fullscreen;
                     root.child(
@@ -2046,7 +2034,14 @@ impl IptiviApp {
         let sidebar_w = Self::sidebar_width_for_window(win_w, self.ui_k);
         let compact_list = win_w < 1024.0;
         // Wide enough for the word "Настройки" under its icon (grows with the text).
-        let rail_w = self.ui_k * if win_w >= 900.0 { 88.0 } else if win_w >= 780.0 { 78.0 } else { 66.0 };
+        let rail_w = self.ui_k
+            * if win_w >= 900.0 {
+                88.0
+            } else if win_w >= 780.0 {
+                78.0
+            } else {
+                66.0
+            };
         let search_focused = self.focused_input == FocusedInput::Search;
         let active_group_label = match &self.group_filter {
             GroupFilter::Group(g) => Some(g.clone()),
@@ -2136,7 +2131,7 @@ impl IptiviApp {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .child(self.catalog_chip(cx))
+                            .child(self.catalog_chip(cx)),
                     )
                     .child(
                         div()
@@ -2162,100 +2157,86 @@ impl IptiviApp {
                                     }),
                             )
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .px_2()
-                                            .py_0p5()
-                                            .rounded_full()
-                                            .bg(rgb(0x1B2332))
-                                            .border_1()
-                                            .border_color(rgb(0x273244))
-                                            .text_base()
-                                            .text_color(rgb(0xCBD5E1))
-                                            .child(format!("{filtered_count}")),
-                                    ),
+                                div().flex().items_center().gap_2().child(
+                                    div()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_full()
+                                        .bg(rgb(0x1B2332))
+                                        .border_1()
+                                        .border_color(rgb(0x273244))
+                                        .text_base()
+                                        .text_color(rgb(0xCBD5E1))
+                                        .child(format!("{filtered_count}")),
+                                ),
                             ),
                     )
                     .child(
-                        div()
-                            .px_3()
-                            .pb_2p5()
-                            .child(
-                                div()
-                                    .px_3()
-                                    .py_2p5()
-                                    .rounded_xl()
-                                    .bg(rgb(0x0B0E14))
-                                    .border_1()
-                                    .border_color(if search_focused {
-                                        rgb(0x38BDF8)
-                                    } else {
-                                        rgb(0x232C3B)
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            // The text itself places the caret; this is for the box around it.
-                                            if this.focused_input != FocusedInput::Search {
-                                                this.focus_input(FocusedInput::Search);
-                                            }
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(
-                                        svg()
-                                            .data(icons::SEARCH)
-                                            .size(self.u(20.0))
-                                            .text_color(rgb(0x64748B)),
-                                    )
-                                    .child(
-                                        self.field_mouse(FocusedInput::Search, cx)
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .text_base()
-                                            .cursor_text()
-                                            .child(self.text_field(&FocusedInput::Search, "Поиск канала...", rgb(0xF8FAFC), rgb(0x64748B))),
-                                    )
-                                    .when(!self.search_query.is_empty(), |d| {
-                                        d.child(
-                                            div()
-                                                .w(self.u(22.0))
-                                                .h(self.u(22.0))
-                                                .rounded_full()
-                                                .bg(rgb(0x1E293B))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(|this, _, _, cx| {
-                                                        cx.stop_propagation();
-                                                        this.search_query.clear();
-                                                        this.input_cursor = 0;
-                                                        this.selection_anchor = None;
-                                                        this.rebuild_filtered_cache();
-                                                        cx.notify();
-                                                    }),
-                                                )
-                                                .child(
-                                                    svg()
-                                                        .data(icons::CLOSE)
-                                                        .size(self.u(12.0))
-                                                        .text_color(rgb(0xC0C8D2)),
-                                                ),
-                                        )
+                        div().px_3().pb_2p5().child(
+                            div()
+                                .px_3()
+                                .py_2p5()
+                                .rounded_xl()
+                                .bg(rgb(0x0B0E14))
+                                .border_1()
+                                .border_color(if search_focused { rgb(0x38BDF8) } else { rgb(0x232C3B) })
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        // The text itself places the caret; this is for the box around it.
+                                        if this.focused_input != FocusedInput::Search {
+                                            this.focus_input(FocusedInput::Search);
+                                        }
+                                        cx.notify();
                                     }),
-                            ),
+                                )
+                                .child(svg().data(icons::SEARCH).size(self.u(20.0)).text_color(rgb(0x64748B)))
+                                .child(
+                                    self.field_mouse(FocusedInput::Search, cx)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_base()
+                                        .cursor_text()
+                                        .child(self.text_field(
+                                            &FocusedInput::Search,
+                                            "Поиск канала...",
+                                            rgb(0xF8FAFC),
+                                            rgb(0x64748B),
+                                        )),
+                                )
+                                .when(!self.search_query.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .w(self.u(22.0))
+                                            .h(self.u(22.0))
+                                            .rounded_full()
+                                            .bg(rgb(0x1E293B))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.search_query.clear();
+                                                    this.input_cursor = 0;
+                                                    this.selection_anchor = None;
+                                                    this.rebuild_filtered_cache();
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child(
+                                                svg().data(icons::CLOSE).size(self.u(12.0)).text_color(rgb(0xC0C8D2)),
+                                            ),
+                                    )
+                                }),
+                        ),
                     )
                     .when_some(active_group_label.filter(|_| !self.show_group_picker), |d, gname| {
                         d.child(
@@ -2300,245 +2281,230 @@ impl IptiviApp {
                                                 cx.notify();
                                             }),
                                         )
-                                        .child(
-                                            svg()
-                                                .data(icons::CLOSE)
-                                                .size(self.u(14.0))
-                                                .text_color(rgb(0xE2E8F0)),
-                                        ),
+                                        .child(svg().data(icons::CLOSE).size(self.u(14.0)).text_color(rgb(0xE2E8F0))),
                                 ),
                         )
                     })
-            .child(if self.show_group_picker {
-                let q_lower = self.search_query.trim().to_lowercase();
-                div()
-                    .flex_1()
-                    .id("groups-picker-scroll")
-                    .overflow_y_scroll()
-                    .px_3()
-                    .pb_2()
-                    .children(
-                        self.cached_groups
-                            .iter()
-                            .filter(|(g, _)| {
-                                !self.hidden_groups.contains(g)
-                                    && (q_lower.is_empty()
-                                        || g.to_lowercase().contains(&q_lower))
-                            })
-                            .map(|(gname, count)| {
-                                let g_select = gname.clone();
-                                let is_cur = self.group_filter == GroupFilter::Group(gname.clone());
-                                div()
-                                    .h(self.u(52.0))
-                                    .px_3p5()
-                                    .mb_1p5()
-                                    .rounded_xl()
-                                    .cursor_pointer()
-                                    .bg(if is_cur { rgb(0x1E3A5F) } else { rgb(0x161D29) })
-                                    .hover(|s| s.bg(rgb(0x1E293B)))
-                                    .border_1()
-                                    .border_color(if is_cur { rgb(0x38BDF8) } else { rgb(0x1F2735) })
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .text_base()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.group_filter = GroupFilter::Group(g_select.clone());
-                                            this.show_group_picker = false;
-                                            this.rebuild_filtered_cache();
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(
+                    .child(if self.show_group_picker {
+                        let q_lower = self.search_query.trim().to_lowercase();
+                        div()
+                            .flex_1()
+                            .id("groups-picker-scroll")
+                            .overflow_y_scroll()
+                            .px_3()
+                            .pb_2()
+                            .children(
+                                self.cached_groups
+                                    .iter()
+                                    .filter(|(g, _)| {
+                                        !self.hidden_groups.contains(g)
+                                            && (q_lower.is_empty() || g.to_lowercase().contains(&q_lower))
+                                    })
+                                    .map(|(gname, count)| {
+                                        let g_select = gname.clone();
+                                        let is_cur = self.group_filter == GroupFilter::Group(gname.clone());
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .child(gname.clone()),
-                                    )
-                                    .child(
-                                        div()
+                                            .h(self.u(52.0))
+                                            .px_3p5()
+                                            .mb_1p5()
+                                            .rounded_xl()
+                                            .cursor_pointer()
+                                            .bg(if is_cur { rgb(0x1E3A5F) } else { rgb(0x161D29) })
+                                            .hover(|s| s.bg(rgb(0x1E293B)))
+                                            .border_1()
+                                            .border_color(if is_cur { rgb(0x38BDF8) } else { rgb(0x1F2735) })
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
                                             .text_base()
-                                            .text_color(rgb(0xC0C8D2))
-                                            .child(format!("{count}")),
-                                    )
-                            }),
-                    )
-                    .into_any_element()
-            } else if is_fav_tab && self.cached_filtered.is_empty() {
-                div()
-                    .flex_1()
-                    .p_5()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .child(
-                        svg()
-                            .data(icons::STAR_OUTLINE)
-                            .size(self.u(36.0))
-                            .text_color(rgb(0x64748B)),
-                    )
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xE2E8F0))
-                            .child("В избранном пока пусто"),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(0xC0C8D2))
-                            .child("Нажмите ☆ на любом канале, чтобы добавить его сюда."),
-                    )
-                    .child(self.pill_btn("Открыть группы", true, cx.listener(|this, _, _, cx| {
-                        this.show_group_picker = true;
-                        cx.notify();
-                    })))
-                    .into_any_element()
-            } else {
-                let count = self.cached_filtered.len();
-                // Width left for the name and the programme (a little less than the real one: a line
-                // that is cut a bit late is better than one that rests with its tail under the edge).
-                let name_avail = (sidebar_w - rail_w - self.ui_k * (24.0 + 12.0 + if compact_list { 44.0 } else { 48.0 } + 20.0 + 44.0 + 48.0) - 12.0).max(60.0);
-                let ch_base = self.channels_scroll_handle.0.borrow().base_handle.clone();
-                // Room for the scroll buttons only when the list is longer than the column.
-                let needs_scroll = f32::from(ch_base.max_offset().y) > 4.0;
-                div()
-                    .relative()
-                    .flex_1()
-                    .pl_3()
-                    .pr(self.u(if needs_scroll { 52.0 } else { 12.0 }))
-                    .pb_2()
-                    .child(
-                        uniform_list(
-                            "channels-scroll",
-                            count,
-                            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
-                                range
-                                    .map(|list_idx| {
-                                        let idx = this.cached_filtered[list_idx];
-                                        let ch = &this.channels[idx];
-                                        let ch_id = ch.id;
-                                        let is_sel = this.selected_channel_id == Some(ch_id);
-                                        let (now_p, _, pct) = this.current_and_next(ch);
-                                        let has_epg = now_p.is_some();
-                                        let subtitle = now_p
-                                            .map(|p| p.title.clone())
-                                            .unwrap_or_else(|| ch.group_title.clone());
-                                        let initials = this
-                                            .cached_initials
-                                            .get(idx)
-                                            .cloned()
-                                            .unwrap_or_default();
-                                        let logo_path = if ch.tvg_logo.is_empty() {
-                                            None
-                                        } else {
-                                            this.logo_cache.cached_path(&ch.tvg_logo)
-                                        };
-                                        let badge_bg = channel_badge_color(&ch.name);
-                                        let fill_w = (pct as f32 / 100.0).clamp(0.03, 1.0);
-                                        let k = this.ui_k;
-                                        let logo_px = k * if compact_list { 44.0 } else { 48.0 };
-                                        let has_archive = ch.has_archive();
-                                        let run = is_sel || this.hover_channel == Some(ch_id);
-
-                                        // Same height for every row (uniform_list); the card is the row minus a gap.
-                                        // One line for the name, one for the programme, a thin progress line.
-                                        div()
-                                            .h(px(CHANNEL_ROW_H * k))
-                                            .pb_1p5()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.group_filter = GroupFilter::Group(g_select.clone());
+                                                    this.show_group_picker = false;
+                                                    this.rebuild_filtered_cache();
+                                                    cx.notify();
+                                                }),
+                                            )
                                             .child(
                                                 div()
-                                                    .id(("ch-row", ch_id as usize))
-                                                    .relative()
-                                                    .h_full()
-                                                    .pl_2()
-                                                    .pr_1()
-                                                    .rounded_xl()
-                                                    .cursor_pointer()
-                                                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                                        if *hovered {
-                                                            this.hover_channel = Some(ch_id);
-                                                        } else if this.hover_channel == Some(ch_id) {
-                                                            this.hover_channel = None;
-                                                        }
-                                                        cx.notify();
-                                                    }))
-                                                    .bg(if is_sel {
-                                                        rgb(0x1E3A5F)
-                                                    } else {
-                                                        rgb(0x161D29)
-                                                    })
-                                                    // The focus ring: bright for the chosen channel, softer under the pointer.
-                                                    .hover(|s| s.bg(rgb(0x1E293B)).border_color(rgb(0x7DD3FC)))
-                                                    .border_2()
-                                                    .border_color(if is_sel {
-                                                        rgb(0x38BDF8)
-                                                    } else {
-                                                        rgb(0x1F2735)
-                                                    })
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap_2p5()
-                                                    .on_mouse_down(
-                                                        MouseButton::Left,
-                                                        cx.listener(move |this, _, _, cx| {
-                                                            this.tune_channel_by_id(ch_id);
-                                                            this.active_view = ActiveView::Player;
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .child(gname.clone()),
+                                            )
+                                            .child(
+                                                div().text_base().text_color(rgb(0xC0C8D2)).child(format!("{count}")),
+                                            )
+                                    }),
+                            )
+                            .into_any_element()
+                    } else if is_fav_tab && self.cached_filtered.is_empty() {
+                        div()
+                            .flex_1()
+                            .p_5()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_3()
+                            .child(
+                                svg()
+                                    .data(icons::STAR_OUTLINE)
+                                    .size(self.u(36.0))
+                                    .text_color(rgb(0x64748B)),
+                            )
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xE2E8F0))
+                                    .child("В избранном пока пусто"),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(0xC0C8D2))
+                                    .child("Нажмите ☆ на любом канале, чтобы добавить его сюда."),
+                            )
+                            .child(self.pill_btn(
+                                "Открыть группы",
+                                true,
+                                cx.listener(|this, _, _, cx| {
+                                    this.show_group_picker = true;
+                                    cx.notify();
+                                }),
+                            ))
+                            .into_any_element()
+                    } else {
+                        let count = self.cached_filtered.len();
+                        // Width left for the name and the programme (a little less than the real one: a line
+                        // that is cut a bit late is better than one that rests with its tail under the edge).
+                        let name_avail = (sidebar_w
+                            - rail_w
+                            - self.ui_k * (24.0 + 12.0 + if compact_list { 44.0 } else { 48.0 } + 20.0 + 44.0 + 48.0)
+                            - 12.0)
+                            .max(60.0);
+                        let ch_base = self.channels_scroll_handle.0.borrow().base_handle.clone();
+                        // Room for the scroll buttons only when the list is longer than the column.
+                        let needs_scroll = f32::from(ch_base.max_offset().y) > 4.0;
+                        div()
+                            .relative()
+                            .flex_1()
+                            .pl_3()
+                            .pr(self.u(if needs_scroll { 52.0 } else { 12.0 }))
+                            .pb_2()
+                            .child(
+                                uniform_list(
+                                    "channels-scroll",
+                                    count,
+                                    cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                                        range
+                                            .map(|list_idx| {
+                                                let idx = this.cached_filtered[list_idx];
+                                                let ch = &this.channels[idx];
+                                                let ch_id = ch.id;
+                                                let is_sel = this.selected_channel_id == Some(ch_id);
+                                                let (now_p, _, pct) = this.current_and_next(ch);
+                                                let has_epg = now_p.is_some();
+                                                let subtitle = now_p
+                                                    .map(|p| p.title.clone())
+                                                    .unwrap_or_else(|| ch.group_title.clone());
+                                                let initials =
+                                                    this.cached_initials.get(idx).cloned().unwrap_or_default();
+                                                let logo_path = if ch.tvg_logo.is_empty() {
+                                                    None
+                                                } else {
+                                                    this.logo_cache.cached_path(&ch.tvg_logo)
+                                                };
+                                                let badge_bg = channel_badge_color(&ch.name);
+                                                let fill_w = (pct as f32 / 100.0).clamp(0.03, 1.0);
+                                                let k = this.ui_k;
+                                                let logo_px = k * if compact_list { 44.0 } else { 48.0 };
+                                                let has_archive = ch.has_archive();
+                                                let run = is_sel || this.hover_channel == Some(ch_id);
+
+                                                // Same height for every row (uniform_list); the card is the row minus a gap.
+                                                // One line for the name, one for the programme, a thin progress line.
+                                                div().h(px(CHANNEL_ROW_H * k)).pb_1p5().child(
+                                                    div()
+                                                        .id(("ch-row", ch_id as usize))
+                                                        .relative()
+                                                        .h_full()
+                                                        .pl_2()
+                                                        .pr_1()
+                                                        .rounded_xl()
+                                                        .cursor_pointer()
+                                                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                                            if *hovered {
+                                                                this.hover_channel = Some(ch_id);
+                                                            } else if this.hover_channel == Some(ch_id) {
+                                                                this.hover_channel = None;
+                                                            }
                                                             cx.notify();
-                                                        }),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex_shrink_0()
-                                                            .w(px(logo_px))
-                                                            .h(px(logo_px))
-                                                            .rounded_lg()
-                                                            .overflow_hidden()
-                                                            .bg(if logo_path.is_some() {
-                                                                rgb(0x0F172A)
-                                                            } else {
-                                                                rgb(badge_bg)
-                                                            })
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .text_base()
-                                                            .font_weight(gpui::FontWeight::BOLD)
-                                                            .text_color(rgb(0xFFFFFF))
-                                                            .child(if let Some(p) = logo_path {
-                                                                img(p)
-                                                                    .w_full()
-                                                                    .h_full()
-                                                                    .rounded_lg()
-                                                                    .into_any_element()
-                                                            } else {
-                                                                initials.into_any_element()
+                                                        }))
+                                                        .bg(if is_sel { rgb(0x1E3A5F) } else { rgb(0x161D29) })
+                                                        // The focus ring: bright for the chosen channel, softer under the pointer.
+                                                        .hover(|s| s.bg(rgb(0x1E293B)).border_color(rgb(0x7DD3FC)))
+                                                        .border_2()
+                                                        .border_color(if is_sel {
+                                                            rgb(0x38BDF8)
+                                                        } else {
+                                                            rgb(0x1F2735)
+                                                        })
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_2p5()
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            cx.listener(move |this, _, _, cx| {
+                                                                this.tune_channel_by_id(ch_id);
+                                                                this.active_view = ActiveView::Player;
+                                                                cx.notify();
                                                             }),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .overflow_hidden()
-                                                            .flex()
-                                                            .flex_col()
-                                                            .justify_center()
-                                                            // Long names end with "…"; the full name is in the guide and the player bar.
-                                                            .child(
-                                                                div()
-                                                                    .flex()
-                                                                    .items_baseline()
-                                                                    .gap_2()
-                                                                    .child(
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .w(px(logo_px))
+                                                                .h(px(logo_px))
+                                                                .rounded_lg()
+                                                                .overflow_hidden()
+                                                                .bg(if logo_path.is_some() {
+                                                                    rgb(0x0F172A)
+                                                                } else {
+                                                                    rgb(badge_bg)
+                                                                })
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .text_base()
+                                                                .font_weight(gpui::FontWeight::BOLD)
+                                                                .text_color(rgb(0xFFFFFF))
+                                                                .child(if let Some(p) = logo_path {
+                                                                    img(p)
+                                                                        .w_full()
+                                                                        .h_full()
+                                                                        .rounded_lg()
+                                                                        .into_any_element()
+                                                                } else {
+                                                                    initials.into_any_element()
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .overflow_hidden()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .justify_center()
+                                                                // Long names end with "…"; the full name is in the guide and the player bar.
+                                                                .child(
+                                                                    div().flex().items_baseline().gap_2().child(
                                                                         div()
                                                                             .flex_1()
                                                                             .min_w_0()
@@ -2559,120 +2525,123 @@ impl IptiviApp {
                                                                                 28.0 * k,
                                                                                 run,
                                                                             )),
-                                                                    )
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .gap_2()
-                                                                    .child(
-                                                                        div()
-                                                                            .flex_1()
-                                                                            .min_w_0()
-                                                                            .text_base()
-                                                                            .text_color(if is_sel {
-                                                                                rgb(0xBAE6FD)
-                                                                            } else {
-                                                                                rgb(CAPTION)
-                                                                            })
-                                                                            .child(this.running_line(
-                                                                                window,
-                                                                                format!("rl-sub-{ch_id}"),
-                                                                                subtitle,
-                                                                                name_avail - if has_archive { 62.0 * k } else { 0.0 },
-                                                                                16.0 * k,
-                                                                                false,
-                                                                                24.0 * k,
-                                                                                run,
-                                                                            )),
-                                                                    )
-                                                                    // Quiet mark: this channel keeps recordings to rewind.
-                                                                    .when(has_archive, |d| {
-                                                                        d.child(
-                                                                            div()
-                                                                                .flex_shrink_0()
-                                                                                .text_sm()
-                                                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                                                .text_color(rgb(0x6EE7B7))
-                                                                                .child("Архив"),
-                                                                        )
-                                                                    }),
-                                                            ),
-                                                    )
-                                                    // Only favourites carry a star; the others get a faint one to click.
-                                                    .child(
-                                                        div()
-                                                            .flex_shrink_0()
-                                                            .w(px(44.0 * k))
-                                                            .h(px(44.0 * k))
-                                                            .rounded_full()
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .hover(|s| s.bg(rgb(0x273244)))
-                                                            .on_mouse_down(
-                                                                MouseButton::Left,
-                                                                cx.listener(move |this, _, _, cx| {
-                                                                    cx.stop_propagation();
-                                                                    this.toggle_favorite(ch_id);
-                                                                    cx.notify();
-                                                                }),
-                                                            )
-                                                            .child(
-                                                                svg()
-                                                                    .data(if ch.is_favorite {
-                                                                        icons::STAR_FULL
-                                                                    } else {
-                                                                        icons::STAR_OUTLINE
-                                                                    })
-                                                                    .size(px(20.0 * k))
-                                                                    .text_color(if ch.is_favorite {
-                                                                        rgb(0xF59E0B)
-                                                                    } else {
-                                                                        rgb(0x3A4658)
-                                                                    }),
-                                                            ),
-                                                    )
-                                                    // Thin progress of the programme on air, along the bottom edge.
-                                                    .when(has_epg, |d| {
-                                                        d.child(
-                                                            div()
-                                                                .absolute()
-                                                                .bottom(px(5.0 * k))
-                                                                .left(px(logo_px + 18.0 * k))
-                                                                .right(px(54.0 * k))
-                                                                .h(px(3.0 * k))
-                                                                .rounded_full()
-                                                                .bg(rgb(0x0B0E14))
+                                                                    ),
+                                                                )
                                                                 .child(
                                                                     div()
-                                                                        .h_full()
-                                                                        .w(relative(fill_w))
-                                                                        .rounded_full()
-                                                                        .bg(rgb(0x38BDF8)),
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .gap_2()
+                                                                        .child(
+                                                                            div()
+                                                                                .flex_1()
+                                                                                .min_w_0()
+                                                                                .text_base()
+                                                                                .text_color(if is_sel {
+                                                                                    rgb(0xBAE6FD)
+                                                                                } else {
+                                                                                    rgb(CAPTION)
+                                                                                })
+                                                                                .child(this.running_line(
+                                                                                    window,
+                                                                                    format!("rl-sub-{ch_id}"),
+                                                                                    subtitle,
+                                                                                    name_avail
+                                                                                        - if has_archive {
+                                                                                            62.0 * k
+                                                                                        } else {
+                                                                                            0.0
+                                                                                        },
+                                                                                    16.0 * k,
+                                                                                    false,
+                                                                                    24.0 * k,
+                                                                                    run,
+                                                                                )),
+                                                                        )
+                                                                        // Quiet mark: this channel keeps recordings to rewind.
+                                                                        .when(has_archive, |d| {
+                                                                            d.child(
+                                                                                div()
+                                                                                    .flex_shrink_0()
+                                                                                    .text_sm()
+                                                                                    .font_weight(
+                                                                                        gpui::FontWeight::SEMIBOLD,
+                                                                                    )
+                                                                                    .text_color(rgb(0x6EE7B7))
+                                                                                    .child("Архив"),
+                                                                            )
+                                                                        }),
                                                                 ),
                                                         )
-                                                    }),
-                                            )
-                                    })
-                                    .collect()
-                            }),
-                        )
-                        .track_scroll(&self.channels_scroll_handle)
-                        .size_full(),
-                    )
-                    .child(self.scroll_controls(&ch_base, cx))
-                    .into_any_element()
-            }),
+                                                        // Only favourites carry a star; the others get a faint one to click.
+                                                        .child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .w(px(44.0 * k))
+                                                                .h(px(44.0 * k))
+                                                                .rounded_full()
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .hover(|s| s.bg(rgb(0x273244)))
+                                                                .on_mouse_down(
+                                                                    MouseButton::Left,
+                                                                    cx.listener(move |this, _, _, cx| {
+                                                                        cx.stop_propagation();
+                                                                        this.toggle_favorite(ch_id);
+                                                                        cx.notify();
+                                                                    }),
+                                                                )
+                                                                .child(
+                                                                    svg()
+                                                                        .data(if ch.is_favorite {
+                                                                            icons::STAR_FULL
+                                                                        } else {
+                                                                            icons::STAR_OUTLINE
+                                                                        })
+                                                                        .size(px(20.0 * k))
+                                                                        .text_color(if ch.is_favorite {
+                                                                            rgb(0xF59E0B)
+                                                                        } else {
+                                                                            rgb(0x3A4658)
+                                                                        }),
+                                                                ),
+                                                        )
+                                                        // Thin progress of the programme on air, along the bottom edge.
+                                                        .when(has_epg, |d| {
+                                                            d.child(
+                                                                div()
+                                                                    .absolute()
+                                                                    .bottom(px(5.0 * k))
+                                                                    .left(px(logo_px + 18.0 * k))
+                                                                    .right(px(54.0 * k))
+                                                                    .h(px(3.0 * k))
+                                                                    .rounded_full()
+                                                                    .bg(rgb(0x0B0E14))
+                                                                    .child(
+                                                                        div()
+                                                                            .h_full()
+                                                                            .w(relative(fill_w))
+                                                                            .rounded_full()
+                                                                            .bg(rgb(0x38BDF8)),
+                                                                    ),
+                                                            )
+                                                        }),
+                                                )
+                                            })
+                                            .collect()
+                                    }),
+                                )
+                                .track_scroll(&self.channels_scroll_handle)
+                                .size_full(),
+                            )
+                            .child(self.scroll_controls(&ch_base, cx))
+                            .into_any_element()
+                    }),
             )
     }
 
-    fn render_video_stage(
-        &self,
-        selected: Option<&Channel>,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    fn render_video_stage(&self, selected: Option<&Channel>, cx: &mut Context<Self>) -> gpui::AnyElement {
         let info = if let Some(ch) = selected {
             if self.x11_surface.is_some() {
                 String::new()
@@ -2704,9 +2673,7 @@ impl IptiviApp {
                 }),
             )
             .on_mouse_move(cx.listener(|this, _ev: &gpui::MouseMoveEvent, _, cx| {
-                if !this.osd_visible
-                    || this.last_osd_mouse_at.elapsed() >= Duration::from_millis(700)
-                {
+                if !this.osd_visible || this.last_osd_mouse_at.elapsed() >= Duration::from_millis(700) {
                     this.last_osd_mouse_at = std::time::Instant::now();
                     this.trigger_auto_osd(4);
                     cx.notify();
@@ -2784,11 +2751,10 @@ impl IptiviApp {
         let is_live = p_start <= now && p_end > now;
         let is_past = p_end <= now;
         let ch_id = ch.id;
-        let can_restart = (is_live && ch.has_archive())
-            || (is_past && build_catchup_url_at(ch, &prog, 0, now).is_some());
+        let can_restart =
+            (is_live && ch.has_archive()) || (is_past && build_catchup_url_at(ch, &prog, 0, now).is_some());
         // "В эфир" only when the live picture of this programme is not what is on screen already.
-        let show_live = is_live
-            && (self.selected_channel_id != Some(ch_id) || self.is_playing_archive || self.paused);
+        let show_live = is_live && (self.selected_channel_id != Some(ch_id) || self.is_playing_archive || self.paused);
         let note = if is_past && !can_restart {
             Some("Запись этой передачи недоступна".to_string())
         } else if is_live && !ch.has_archive() {
@@ -2822,13 +2788,19 @@ impl IptiviApp {
             let title_lines = est_lines(prog.title.chars().count(), 12.0 * k, text_w).min(2);
             let used = 35.0 * k
                 + title_lines as f32 * 38.0 * k
-                + note.as_ref().map_or(0.0, |n| est_lines(n.chars().count(), 7.7 * k, text_w) as f32 * 23.0 * k + 6.0 * k)
+                + note.as_ref().map_or(0.0, |n| {
+                    est_lines(n.chars().count(), 7.7 * k, text_w) as f32 * 23.0 * k + 6.0 * k
+                })
                 + if has_buttons { 50.0 * k } else { 0.0 };
             let inner_h = video_h - 56.0 * k - 2.0;
             let fit = |h: f32| ((h / (26.0 * k)).floor().max(0.0) as usize).min(4);
             let all = fit(inner_h - used);
             // A longer text also needs the row with "Читать полностью".
-            if desc_total > all { fit(inner_h - used - 34.0 * k) } else { all }
+            if desc_total > all {
+                fit(inner_h - used - 34.0 * k)
+            } else {
+                all
+            }
         };
         let desc_more = desc_total > desc_lines;
         let prog_id = prog.id;
@@ -2862,7 +2834,7 @@ impl IptiviApp {
                         .text_base()
                         .text_color(rgb(CAPTION))
                         .child(format!("· {}", ch.name)),
-                )
+                ),
         )
         .child(
             div()
@@ -2884,10 +2856,13 @@ impl IptiviApp {
                     .text_base()
                     .text_color(rgb(CAPTION))
                     .when(desc_more, |d| {
-                        d.cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                            this.toggle_epg_description(prog_id);
-                            cx.notify();
-                        }))
+                        d.cursor_pointer().on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.toggle_epg_description(prog_id);
+                                cx.notify();
+                            }),
+                        )
                     })
                     .child(desc),
             )
@@ -2907,24 +2882,25 @@ impl IptiviApp {
                         .text_base()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(0x38BDF8))
-                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                            this.toggle_epg_description(prog_id);
-                            cx.notify();
-                        }))
-                        .child(if desc_open { "Свернуть описание" } else { "Читать полностью ›" }),
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.toggle_epg_description(prog_id);
+                                cx.notify();
+                            }),
+                        )
+                        .child(if desc_open {
+                            "Свернуть описание"
+                        } else {
+                            "Читать полностью ›"
+                        }),
                 ),
             )
         })
         // Keeps the note and the buttons at the bottom of the card.
         .when(!expanded, |d| d.child(div().flex_1().min_h_0()))
         .when_some(note, |d, n| {
-            d.child(
-                div()
-                    .flex_shrink_0()
-                    .text_sm()
-                    .text_color(rgb(CAPTION))
-                    .child(n),
-            )
+            d.child(div().flex_shrink_0().text_sm().text_color(rgb(CAPTION)).child(n))
         })
         .when(can_restart || show_live, |d| {
             d.child(
@@ -3066,17 +3042,17 @@ impl IptiviApp {
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, handler)
             .when_some(icon_data, |d, i| {
-                d.child(svg().data(i).size(self.u(18.0)).text_color(if active { rgb(0xFFFFFF) } else { rgb(0xCBD5E1) }))
+                d.child(
+                    svg()
+                        .data(i)
+                        .size(self.u(18.0))
+                        .text_color(if active { rgb(0xFFFFFF) } else { rgb(0xCBD5E1) }),
+                )
             })
             .child(SharedString::from(label))
     }
 
-    fn render_epg_grid(
-        &self,
-        selected: Option<&Channel>,
-        win_w: f32,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    fn render_epg_grid(&self, selected: Option<&Channel>, win_w: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         let now = Self::now_ts();
         let Some(ch) = selected else {
             return div()
@@ -3393,7 +3369,11 @@ impl IptiviApp {
         let weak = self.hwdec_mode == "no";
         // Many thrown-away frames on the channel now playing: the computer does not keep up.
         let stutters = !weak && self.mpv.as_ref().is_some_and(|m| m.dropped_frames() > 100);
-        let shown_groups = self.cached_groups.iter().filter(|(g, _)| !self.hidden_groups.contains(g)).count();
+        let shown_groups = self
+            .cached_groups
+            .iter()
+            .filter(|(g, _)| !self.hidden_groups.contains(g))
+            .count();
         let auto = self.auto_refresh_hours != 0;
         let auto_text = match self.auto_refresh_hours {
             6 => "Каждые 6 часов".to_string(),
@@ -3466,21 +3446,30 @@ impl IptiviApp {
                     .flex()
                     .flex_wrap()
                     .gap_3()
-                    .child(choice_btn("Автоматически", auto, cx.listener(|t, _, _, cx| {
-                        if t.auto_refresh_hours == 0 {
-                            t.set_auto_refresh_hours(24);
-                        }
-                        cx.notify();
-                    })))
-                    .child(choice_btn("Вручную", !auto, cx.listener(|t, _, _, cx| {
-                        t.set_auto_refresh_hours(0);
-                        cx.notify();
-                    }))),
+                    .child(choice_btn(
+                        "Автоматически",
+                        auto,
+                        cx.listener(|t, _, _, cx| {
+                            if t.auto_refresh_hours == 0 {
+                                t.set_auto_refresh_hours(24);
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .child(choice_btn(
+                        "Вручную",
+                        !auto,
+                        cx.listener(|t, _, _, cx| {
+                            t.set_auto_refresh_hours(0);
+                            cx.notify();
+                        }),
+                    )),
             )
             .child(div().text_base().text_color(rgb(HINT)).child(if auto {
                 format!("{auto_text} плеер сам загрузит свежий список каналов и телепрограмму.")
             } else {
-                "Список сам не меняется. Чтобы обновить, нажмите «Изменить» у списка, затем «Сохранить и обновить».".to_string()
+                "Список сам не меняется. Чтобы обновить, нажмите «Изменить» у списка, затем «Сохранить и обновить»."
+                    .to_string()
             }));
 
         let keys = settings_card("Помощь")
@@ -3578,7 +3567,13 @@ impl IptiviApp {
     }
 
     /// A link field with big "paste" and "clear" buttons; the middle mouse button pastes too.
-    fn link_field(&self, label: &'static str, which: FocusedInput, placeholder: &'static str, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn link_field(
+        &self,
+        label: &'static str,
+        which: FocusedInput,
+        placeholder: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let focused = self.focused_input == which;
         let (w3, w4) = (which.clone(), which.clone());
         div()
@@ -3635,116 +3630,148 @@ impl IptiviApp {
     /// The card for adding a list by hand or changing one.
     fn render_catalog_form(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let loading = self.import_in_progress.load(Ordering::SeqCst);
-        settings_card(if self.editing_catalog.is_some() { "Изменить список каналов" } else { "Ввести ссылку вручную" })
-            .when(loading || self.settings_notice.is_some(), |d| {
-                d.child(
-                    if loading {
-                        self.loading_banner()
-                    } else {
-                        div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(if self.settings_notice.as_deref().is_some_and(|n| n.starts_with("Готово") || n.starts_with("Добавлено") || n.starts_with("Автообновление")) {
-                                rgb(0x86EFAC)
-                            } else {
-                                rgb(0xFCA5A5)
-                            })
-                            .child(self.settings_notice.clone().unwrap_or_default())
-                            .into_any_element()
-                    },
-                )
-            })
-            .child(self.link_field(
-                "Ссылка на список каналов (или путь к файлу)",
-                FocusedInput::M3uInput,
-                "Нажмите сюда и вставьте ссылку (Ctrl+V)",
-                cx,
-            ))
-            .child(self.link_field(
-                "Ссылка на телепрограмму (необязательно)",
-                FocusedInput::XmltvInput,
-                "Обычно не нужна: программа приходит вместе со списком",
-                cx,
-            ))
-            .child(self.link_field("Название списка (необязательно)", FocusedInput::CatalogName, "Например: Дом", cx))
-            .child(
-                div().flex().child(big_btn(
-                    if self.xtream_open { "Скрыть вход по логину и паролю" } else { "Провайдер дал логин и пароль?" },
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.xtream_open = !this.xtream_open;
-                        cx.notify();
-                    }),
-                )),
-            )
-            .when(self.xtream_open, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .p_4()
-                        .rounded_xl()
-                        .bg(rgb(0x161D29))
-                        .child(div().text_base().text_color(rgb(HINT)).child("Заполните, если провайдер дал логин и пароль вместо ссылки:"))
-                        .child(self.link_field("Адрес сервера", FocusedInput::XtreamServer, "Например: http://tv.example.com:8080", cx))
-                        .child(self.link_field("Логин", FocusedInput::XtreamUser, "Логин от провайдера", cx))
-                        .child(self.link_field("Пароль", FocusedInput::XtreamPass, "Пароль от провайдера", cx))
-                        .child(div().flex().child(big_btn(
-                            "Войти по логину и паролю",
-                            true,
-                            cx.listener(|this, _, _, cx| {
-                                this.apply_xtream_login();
-                                cx.notify();
-                            }),
-                        ))),
-                )
-            })
-            .child(
+        settings_card(if self.editing_catalog.is_some() {
+            "Изменить список каналов"
+        } else {
+            "Ввести ссылку вручную"
+        })
+        .when(loading || self.settings_notice.is_some(), |d| {
+            d.child(if loading {
+                self.loading_banner()
+            } else {
                 div()
-                    .pt_2()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(
+                        if self.settings_notice.as_deref().is_some_and(|n| {
+                            n.starts_with("Готово") || n.starts_with("Добавлено") || n.starts_with("Автообновление")
+                        }) {
+                            rgb(0x86EFAC)
+                        } else {
+                            rgb(0xFCA5A5)
+                        },
+                    )
+                    .child(self.settings_notice.clone().unwrap_or_default())
+                    .into_any_element()
+            })
+        })
+        .child(self.link_field(
+            "Ссылка на список каналов (или путь к файлу)",
+            FocusedInput::M3uInput,
+            "Нажмите сюда и вставьте ссылку (Ctrl+V)",
+            cx,
+        ))
+        .child(self.link_field(
+            "Ссылка на телепрограмму (необязательно)",
+            FocusedInput::XmltvInput,
+            "Обычно не нужна: программа приходит вместе со списком",
+            cx,
+        ))
+        .child(self.link_field(
+            "Название списка (необязательно)",
+            FocusedInput::CatalogName,
+            "Например: Дом",
+            cx,
+        ))
+        .child(div().flex().child(big_btn(
+            if self.xtream_open {
+                "Скрыть вход по логину и паролю"
+            } else {
+                "Провайдер дал логин и пароль?"
+            },
+            false,
+            cx.listener(|this, _, _, cx| {
+                this.xtream_open = !this.xtream_open;
+                cx.notify();
+            }),
+        )))
+        .when(self.xtream_open, |d| {
+            d.child(
+                div()
                     .flex()
-                    .flex_wrap()
+                    .flex_col()
                     .gap_3()
-                    .child(big_btn(
-                        if self.editing_catalog.is_some() { "Сохранить и обновить" } else { "Добавить и загрузить" },
+                    .p_4()
+                    .rounded_xl()
+                    .bg(rgb(0x161D29))
+                    .child(
+                        div()
+                            .text_base()
+                            .text_color(rgb(HINT))
+                            .child("Заполните, если провайдер дал логин и пароль вместо ссылки:"),
+                    )
+                    .child(self.link_field(
+                        "Адрес сервера",
+                        FocusedInput::XtreamServer,
+                        "Например: http://tv.example.com:8080",
+                        cx,
+                    ))
+                    .child(self.link_field("Логин", FocusedInput::XtreamUser, "Логин от провайдера", cx))
+                    .child(self.link_field("Пароль", FocusedInput::XtreamPass, "Пароль от провайдера", cx))
+                    .child(div().flex().child(big_btn(
+                        "Войти по логину и паролю",
                         true,
                         cx.listener(|this, _, _, cx| {
-                            this.focused_input = FocusedInput::None;
-                            this.start_import();
+                            this.apply_xtream_login();
+                            cx.notify();
+                        }),
+                    ))),
+            )
+        })
+        .child(
+            div()
+                .pt_2()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .child(big_btn(
+                    if self.editing_catalog.is_some() {
+                        "Сохранить и обновить"
+                    } else {
+                        "Добавить и загрузить"
+                    },
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        this.focused_input = FocusedInput::None;
+                        this.start_import();
+                        cx.notify();
+                    }),
+                ))
+                .when(!self.sources.is_empty(), |d| {
+                    d.child(big_btn(
+                        "Отмена",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.add_form_open = false;
+                            this.cancel_edit_catalog();
                             cx.notify();
                         }),
                     ))
-                    .when(!self.sources.is_empty(), |d| {
-                        d.child(big_btn(
-                            "Отмена",
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                this.add_form_open = false;
-                                this.cancel_edit_catalog();
+                })
+                .when_some(self.editing_catalog, |d, id| {
+                    let confirm =
+                        matches!(self.pending_delete, Some((pid, until)) if pid == id && until >= Self::now_ts());
+                    d.child(
+                        big_btn(
+                            if confirm {
+                                "Нажмите ещё раз, чтобы удалить"
+                            } else {
+                                "Удалить список"
+                            },
+                            confirm,
+                            cx.listener(move |this, _, _, cx| {
+                                this.request_delete_catalog(id);
                                 cx.notify();
                             }),
-                        ))
-                    })
-                    .when_some(self.editing_catalog, |d, id| {
-                        let confirm = matches!(self.pending_delete, Some((pid, until)) if pid == id && until >= Self::now_ts());
-                        d.child(
-                            big_btn(
-                                if confirm { "Нажмите ещё раз, чтобы удалить" } else { "Удалить список" },
-                                confirm,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.request_delete_catalog(id);
-                                    cx.notify();
-                                }),
-                            )
-                            .when(confirm, |b| b.bg(rgb(0xB91C1C)).hover(|s| s.bg(rgb(0xDC2626)))),
                         )
-                    }),
-            )
-            .when(!self.status_msg.is_empty(), |d| {
-                d.child(div().text_base().text_color(rgb(HINT)).child(self.status_msg.clone()))
-            })
-            .into_any_element()
+                        .when(confirm, |b| b.bg(rgb(0xB91C1C)).hover(|s| s.bg(rgb(0xDC2626)))),
+                    )
+                }),
+        )
+        .when(!self.status_msg.is_empty(), |d| {
+            d.child(div().text_base().text_color(rgb(HINT)).child(self.status_msg.clone()))
+        })
+        .into_any_element()
     }
 
     fn render_bottom_bar(
@@ -3974,18 +4001,24 @@ impl IptiviApp {
                             .when(
                                 can_seek_timeline
                                     && self.hover_scrubber_frac.is_none_or(|hf| {
-                                        hf >= zone_from && hf <= if is_seekable { seek_limit_frac } else if has_arch { scrubber_frac } else { zone_to }
+                                        hf >= zone_from
+                                            && hf
+                                                <= if is_seekable {
+                                                    seek_limit_frac
+                                                } else if has_arch {
+                                                    scrubber_frac
+                                                } else {
+                                                    zone_to
+                                                }
                                     }),
                                 |d| d.cursor_pointer(),
                             )
-                            .on_mouse_move(cx.listener(
-                                move |this, ev: &gpui::MouseMoveEvent, _, cx| {
-                                    let x = f32::from(ev.position.x) - bar_left_x;
-                                    let frac = (x / scrubber_bar_w).clamp(0.0, 1.0);
-                                    this.hover_scrubber_frac = Some(frac);
-                                    cx.notify();
-                                },
-                            ))
+                            .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+                                let x = f32::from(ev.position.x) - bar_left_x;
+                                let frac = (x / scrubber_bar_w).clamp(0.0, 1.0);
+                                this.hover_scrubber_frac = Some(frac);
+                                cx.notify();
+                            }))
                             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                                 if !*hovered {
                                     this.hover_scrubber_frac = None;
@@ -4008,7 +4041,9 @@ impl IptiviApp {
                                         // No archive: only the stored part (what the buffer holds) can be reached.
                                         let f = frac as f32;
                                         if f < zone_from {
-                                            this.show_hint("У этого канала нет архива: дальше назад перематывать нельзя");
+                                            this.show_hint(
+                                                "У этого канала нет архива: дальше назад перематывать нельзя",
+                                            );
                                         } else if f > zone_to {
                                             this.show_hint("Эта часть ещё не показана: вперёд перематывать нельзя");
                                         } else if let Some(m) = &this.mpv {
@@ -4061,7 +4096,11 @@ impl IptiviApp {
                                                 .bottom_0()
                                                 .left(relative(scrubber_frac))
                                                 .w(relative(zone_to - scrubber_frac))
-                                                .bg(if self.last_buffering { rgb(0x92580B) } else { rgb(0x4B6A86) }),
+                                                .bg(if self.last_buffering {
+                                                    rgb(0x92580B)
+                                                } else {
+                                                    rgb(0x4B6A86)
+                                                }),
                                         )
                                     })
                                     // Reachable and behind the thumb: bright.
@@ -4206,7 +4245,11 @@ impl IptiviApp {
                                         let n = back_n.unwrap_or(15);
                                         d.child(self.seek_btn(
                                             icons::REWIND_15,
-                                            if compact { String::new() } else { format!("Назад {n} с") },
+                                            if compact {
+                                                String::new()
+                                            } else {
+                                                format!("Назад {n} с")
+                                            },
                                             false,
                                             cx.listener(move |t, _, _, cx| {
                                                 t.seek_back(n);
@@ -4219,11 +4262,7 @@ impl IptiviApp {
                                             .w(self.u(54.0))
                                             .h(self.u(54.0))
                                             .rounded_full()
-                                            .bg(if self.paused {
-                                                rgb(0xF59E0B)
-                                            } else {
-                                                rgb(0x2563EB)
-                                            })
+                                            .bg(if self.paused { rgb(0xF59E0B) } else { rgb(0x2563EB) })
                                             .hover(|s| s.bg(rgb(0x3B82F6)))
                                             .flex()
                                             .items_center()
@@ -4238,11 +4277,7 @@ impl IptiviApp {
                                             )
                                             .child(
                                                 svg()
-                                                    .data(if self.paused {
-                                                        icons::PLAY
-                                                    } else {
-                                                        icons::PAUSE
-                                                    })
+                                                    .data(if self.paused { icons::PLAY } else { icons::PAUSE })
                                                     .size(self.u(22.0))
                                                     .text_color(rgb(0xFFFFFF)),
                                             ),
@@ -4251,7 +4286,11 @@ impl IptiviApp {
                                         let n = forward_n.unwrap_or(15);
                                         d.child(self.seek_btn(
                                             icons::FORWARD_15,
-                                            if compact { String::new() } else { format!("Вперёд {n} с") },
+                                            if compact {
+                                                String::new()
+                                            } else {
+                                                format!("Вперёд {n} с")
+                                            },
                                             false,
                                             cx.listener(move |t, _, _, cx| {
                                                 t.seek_forward(n);
@@ -4339,12 +4378,7 @@ impl IptiviApp {
                                             cx.notify();
                                         }),
                                     )
-                                    .child(
-                                        svg()
-                                            .data(icons::GUIDE)
-                                            .size(self.u(18.0))
-                                            .text_color(rgb(0xE2E8F0)),
-                                    )
+                                    .child(svg().data(icons::GUIDE).size(self.u(18.0)).text_color(rgb(0xE2E8F0)))
                                     .when(!compact, |d| {
                                         d.child(
                                             div()
@@ -4434,7 +4468,12 @@ impl IptiviApp {
             .hover(|s| s.bg(rgb(0x273244)))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, handler)
-            .child(svg().data(icon_data).size(self.u(18.0)).text_color(if dim { rgb(0x64748B) } else { rgb(0xCBD5E1) }))
+            .child(
+                svg()
+                    .data(icon_data)
+                    .size(self.u(18.0))
+                    .text_color(if dim { rgb(0x64748B) } else { rgb(0xCBD5E1) }),
+            )
             .when(!label.is_empty(), |d| {
                 d.child(
                     div()
@@ -4465,12 +4504,11 @@ impl IptiviApp {
             .hover(|s| s.bg(if active { rgb(0x3B82F6) } else { rgb(0x273244) }))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, handler)
-            .child(
-                svg()
-                    .data(icon_data)
-                    .size(self.u(icon_px))
-                    .text_color(if active { rgb(0xFFFFFF) } else { rgb(0xCBD5E1) }),
-            )
+            .child(svg().data(icon_data).size(self.u(icon_px)).text_color(if active {
+                rgb(0xFFFFFF)
+            } else {
+                rgb(0xCBD5E1)
+            }))
     }
 
     fn rail_tab(
@@ -4495,12 +4533,11 @@ impl IptiviApp {
             .border_1()
             .border_color(if active { rgb(0x38BDF8) } else { rgb(0x0D1119) })
             .on_mouse_down(MouseButton::Left, handler)
-            .child(
-                svg()
-                    .data(icon_data)
-                    .size(self.u(20.0))
-                    .text_color(if active { rgb(0x38BDF8) } else { rgb(0x64748B) }),
-            )
+            .child(svg().data(icon_data).size(self.u(20.0)).text_color(if active {
+                rgb(0x38BDF8)
+            } else {
+                rgb(0x64748B)
+            }))
             .child(
                 div()
                     .text_sm()
@@ -4611,7 +4648,6 @@ fn seek_amounts(s: &SeekState, step: i64) -> (Option<i64>, Option<i64>) {
     }
 }
 
-
 /// Second line of the player bar when the guide has nothing: the status text, else the group.
 /// Never repeats the channel's name (it is already the first line).
 fn subtitle_fallback(status: &str, group: &str, name: &str) -> String {
@@ -4630,15 +4666,17 @@ mod app_tests {
     #[test]
     fn source_limit_fails_instead_of_cutting() {
         use std::io::Read;
-        let mut r = super::LimitedRead { inner: std::io::repeat(b'a'), left: 1000 };
+        let mut r = super::LimitedRead {
+            inner: std::io::repeat(b'a'),
+            left: 1000,
+        };
         let mut sink = Vec::new();
         let err = r.read_to_end(&mut sink).unwrap_err();
         assert!(err.to_string().contains("слишком большой"));
         assert!(sink.len() <= 1000);
     }
 
-
-    use super::{est_lines, pct_encode, seek_amounts, subtitle_fallback, SeekState};
+    use super::{SeekState, est_lines, pct_encode, seek_amounts, subtitle_fallback};
 
     #[test]
     fn rewind_buttons_follow_the_rules() {
@@ -4652,20 +4690,64 @@ mod app_tests {
             buffer_forward: None,
         };
         // live without an archive: only what the buffer holds, never forward
-        let live = SeekState { buffer_back: Some(8.4), ..base_copy(&base) };
+        let live = SeekState {
+            buffer_back: Some(8.4),
+            ..base_copy(&base)
+        };
         assert_eq!(seek_amounts(&live, 15), (Some(8), None));
-        assert_eq!(seek_amounts(&SeekState { buffer_back: Some(40.0), ..base_copy(&base) }, 15), (Some(15), None));
-        assert_eq!(seek_amounts(&SeekState { buffer_back: Some(2.0), ..base_copy(&base) }, 15), (None, None));
+        assert_eq!(
+            seek_amounts(
+                &SeekState {
+                    buffer_back: Some(40.0),
+                    ..base_copy(&base)
+                },
+                15
+            ),
+            (Some(15), None)
+        );
+        assert_eq!(
+            seek_amounts(
+                &SeekState {
+                    buffer_back: Some(2.0),
+                    ..base_copy(&base)
+                },
+                15
+            ),
+            (None, None)
+        );
         assert_eq!(seek_amounts(&base_copy(&base), 15), (None, None)); // nothing known: nothing offered
         // live with an archive: back is always 15, no forward
-        assert_eq!(seek_amounts(&SeekState { has_archive: true, ..base_copy(&base) }, 15), (Some(15), None));
+        assert_eq!(
+            seek_amounts(
+                &SeekState {
+                    has_archive: true,
+                    ..base_copy(&base)
+                },
+                15
+            ),
+            (Some(15), None)
+        );
         // pause: forward is limited by what is buffered ahead
-        let paused = SeekState { paused: true, buffer_back: Some(30.0), buffer_forward: Some(5.0), ..base_copy(&base) };
+        let paused = SeekState {
+            paused: true,
+            buffer_back: Some(30.0),
+            buffer_forward: Some(5.0),
+            ..base_copy(&base)
+        };
         assert_eq!(seek_amounts(&paused, 15), (Some(15), Some(5)));
         // recording: forward stops where live begins, back where the provider's memory ends
-        let rec = SeekState { archive: true, behind_live: Some(9), retention_left: Some(4), ..base_copy(&base) };
+        let rec = SeekState {
+            archive: true,
+            behind_live: Some(9),
+            retention_left: Some(4),
+            ..base_copy(&base)
+        };
         assert_eq!(seek_amounts(&rec, 15), (Some(4), Some(9)));
-        let at_live = SeekState { archive: true, behind_live: Some(1), ..base_copy(&base) };
+        let at_live = SeekState {
+            archive: true,
+            behind_live: Some(1),
+            ..base_copy(&base)
+        };
         assert_eq!(seek_amounts(&at_live, 15), (Some(15), None));
         // helper: SeekState is not Copy, copy by fields
         fn base_copy(b: &SeekState) -> SeekState {
@@ -4694,7 +4776,10 @@ mod app_tests {
     fn second_line_never_repeats_the_name() {
         assert_eq!(subtitle_fallback("Канал: Первый", "Новости", "Первый"), "Новости");
         assert_eq!(subtitle_fallback("", "Первый", "Первый"), "");
-        assert_eq!(subtitle_fallback("Пауза: можно перемотать назад", "Новости", "Первый"), "Пауза: можно перемотать назад");
+        assert_eq!(
+            subtitle_fallback("Пауза: можно перемотать назад", "Новости", "Первый"),
+            "Пауза: можно перемотать назад"
+        );
         assert_eq!(subtitle_fallback("  ", "", "Первый"), "");
     }
 

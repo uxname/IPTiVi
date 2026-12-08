@@ -61,8 +61,7 @@ where
 
     loop {
         line.clear();
-        let bytes = read_line_capped(&mut reader, &mut line)
-            .map_err(|e| format!("M3U read error: {e}"))?;
+        let bytes = read_line_capped(&mut reader, &mut line).map_err(|e| format!("M3U read error: {e}"))?;
         if bytes == 0 {
             break;
         }
@@ -141,8 +140,7 @@ fn parse_extinf_line(line: &str, sort_order: i64) -> Channel {
         .and_then(|s| s.trim().parse::<u32>().ok())
         .unwrap_or(0);
     if catchup_days == 0 {
-        if let Some(rec) = extract_attr(line, "tvg-rec").and_then(|s| s.trim().parse::<u32>().ok())
-        {
+        if let Some(rec) = extract_attr(line, "tvg-rec").and_then(|s| s.trim().parse::<u32>().ok()) {
             if rec > 0 {
                 catchup_days = rec;
                 if catchup == CatchupType::None {
@@ -155,11 +153,7 @@ fn parse_extinf_line(line: &str, sort_order: i64) -> Channel {
     Channel {
         id: 0,
         source_id: 0,
-        name: if title.is_empty() {
-            tvg_name.clone()
-        } else {
-            title
-        },
+        name: if title.is_empty() { tvg_name.clone() } else { title },
         group_title,
         url: String::new(),
         tvg_id,

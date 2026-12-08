@@ -3,7 +3,7 @@
 //! The statistics rules live in `crate::home` (pure, tested); this file connects them to the UI.
 
 use super::*;
-use crate::home::{self, Shelf, KEEP_DAYS, MIN_WATCH_SECS};
+use crate::home::{self, KEEP_DAYS, MIN_WATCH_SECS, Shelf};
 use crate::models::ResumeEntry;
 use chrono::Timelike;
 
@@ -58,7 +58,13 @@ pub(super) struct WatchSession {
 
 impl WatchSession {
     pub fn new(url: &str, now: i64) -> Self {
-        Self { url: url.to_string(), last_tick: now, secs: 0, saved: 0, row: None }
+        Self {
+            url: url.to_string(),
+            last_tick: now,
+            secs: 0,
+            saved: 0,
+            row: None,
+        }
     }
 }
 
@@ -105,9 +111,11 @@ impl IptiviApp {
         self.rebuild_home();
         // Back from watching: the focus stands on the tile the viewer left, not on the first one.
         if let (true, Some(id)) = (from_watch, self.selected_channel_id) {
-            let found = self.home_rows.iter().enumerate().find_map(|(r, row)| {
-                row.tiles.iter().position(|t| t.channel_id == id).map(|c| (r, c))
-            });
+            let found = self
+                .home_rows
+                .iter()
+                .enumerate()
+                .find_map(|(r, row)| row.tiles.iter().position(|t| t.channel_id == id).map(|c| (r, c)));
             if let Some(pos) = found {
                 self.home_focus = pos;
                 self.home_scroll.scroll_to_item(pos.0);
@@ -141,14 +149,16 @@ impl IptiviApp {
             ),
             Err(_) => (Vec::new(), Vec::new()),
         };
-        let by_url: HashMap<&str, &Channel> =
-            self.channels.iter().map(|c| (c.url.as_str(), c)).collect();
+        let by_url: HashMap<&str, &Channel> = self.channels.iter().map(|c| (c.url.as_str(), c)).collect();
         let mut rows: Vec<HomeRow> = Vec::new();
         let mut shown: HashSet<i64> = HashSet::new();
 
         if cfg.resume {
             let mut tiles = Vec::new();
-            if let Some(ch) = self.selected_channel_id.and_then(|id| self.channels.iter().find(|c| c.id == id)) {
+            if let Some(ch) = self
+                .selected_channel_id
+                .and_then(|id| self.channels.iter().find(|c| c.id == id))
+            {
                 let mut t = Self::tile(ch.id);
                 if let (Some(p), _, _) = self.current_and_next(ch) {
                     t.note = home::left_words(p.end_ts + ch.tvg_shift_hours as i64 * 3600 - now);
@@ -164,7 +174,13 @@ impl IptiviApp {
                 }
             }
             if !tiles.is_empty() {
-                rows.push(HomeRow { kind: Shelf::Resume, title: "Продолжить".into(), hint: "", tiles, reshuffle: false });
+                rows.push(HomeRow {
+                    kind: Shelf::Resume,
+                    title: "Продолжить".into(),
+                    hint: "",
+                    tiles,
+                    reshuffle: false,
+                });
             }
         }
 
@@ -183,7 +199,13 @@ impl IptiviApp {
                 })
                 .collect();
             if !tiles.is_empty() {
-                rows.push(HomeRow { kind: Shelf::Favorites, title: "Избранное".into(), hint: "Цифра на клавиатуре сразу включает канал", tiles, reshuffle: false });
+                rows.push(HomeRow {
+                    kind: Shelf::Favorites,
+                    title: "Избранное".into(),
+                    hint: "Цифра на клавиатуре сразу включает канал",
+                    tiles,
+                    reshuffle: false,
+                });
             }
         }
 
@@ -199,7 +221,13 @@ impl IptiviApp {
             let urls = home::top_urls(&home::typical_scores(&log, now, hour), ROW_LEN);
             let tiles = tiles_for(urls, &mut shown);
             if !tiles.is_empty() {
-                rows.push(HomeRow { kind: Shelf::Typical, title: format!("В {hour}:00 вы обычно смотрите"), hint: "", tiles, reshuffle: false });
+                rows.push(HomeRow {
+                    kind: Shelf::Typical,
+                    title: format!("В {hour}:00 вы обычно смотрите"),
+                    hint: "",
+                    tiles,
+                    reshuffle: false,
+                });
             }
         }
 
@@ -217,7 +245,13 @@ impl IptiviApp {
                 })
                 .collect();
             if !tiles.is_empty() {
-                rows.push(HomeRow { kind: Shelf::Frequent, title: "Чаще всего вы смотрите".into(), hint: "", tiles, reshuffle: false });
+                rows.push(HomeRow {
+                    kind: Shelf::Frequent,
+                    title: "Чаще всего вы смотрите".into(),
+                    hint: "",
+                    tiles,
+                    reshuffle: false,
+                });
             }
         }
 
@@ -228,9 +262,8 @@ impl IptiviApp {
                 .filter_map(|u| by_url.get(u.as_str()))
                 .map(|c| c.group_title.as_str())
                 .collect();
-            let visible = |c: &&Channel| {
-                !self.hidden_groups.contains(&c.group_title) && !c.is_favorite && !shown.contains(&c.id)
-            };
+            let visible =
+                |c: &&Channel| !self.hidden_groups.contains(&c.group_title) && !c.is_favorite && !shown.contains(&c.id);
             let on_air: Vec<&Channel> = self
                 .channels
                 .iter()
@@ -259,24 +292,32 @@ impl IptiviApp {
                 })
                 .collect();
             if !tiles.is_empty() {
-                rows.push(HomeRow { kind: Shelf::New, title: "Попробуйте новое".into(), hint: "Каналы, которые вы ещё не смотрели", tiles, reshuffle: true });
+                rows.push(HomeRow {
+                    kind: Shelf::New,
+                    title: "Попробуйте новое".into(),
+                    hint: "Каналы, которые вы ещё не смотрели",
+                    tiles,
+                    reshuffle: true,
+                });
             }
         }
 
         // An information tile instead of one more channel: facts about the viewer and the catalog.
         let tz = i64::from(Local::now().offset().local_minus_utc());
-        let with_archive = self
-            .channels
-            .iter()
-            .filter(|c| c.has_archive())
-            .count();
+        let with_archive = self.channels.iter().filter(|c| c.has_archive()).count();
         let name_of = |u: &str| by_url.get(u).map(|c| c.name.clone());
         self.home_facts = home::facts(&log, now, tz, &name_of, self.channels.len(), with_archive);
         if cfg.facts && !self.home_facts.is_empty() {
             let mut info = Self::tile(0);
             info.info = true;
             // a calm block of its own at the end: facts are not channels
-            rows.push(HomeRow { kind: Shelf::Facts, title: "Ваш просмотр".into(), hint: "", tiles: vec![info], reshuffle: false });
+            rows.push(HomeRow {
+                kind: Shelf::Facts,
+                title: "Ваш просмотр".into(),
+                hint: "",
+                tiles: vec![info],
+                reshuffle: false,
+            });
         }
         self.home_rows = rows;
         self.home_focus = (0, 0);
@@ -325,7 +366,10 @@ impl IptiviApp {
                 self.db
                     .lock()
                     .ok()
-                    .and_then(|g| g.get_epg_for_channel(&c.tvg_id, r.prog_start - 1, r.prog_start + 1).ok())
+                    .and_then(|g| {
+                        g.get_epg_for_channel(&c.tvg_id, r.prog_start - 1, r.prog_start + 1)
+                            .ok()
+                    })
                     .and_then(|v| v.into_iter().find(|p| p.start_ts == r.prog_start))
             });
             if let (Some(ch), Some(prog)) = (ch, prog) {
@@ -433,7 +477,11 @@ impl IptiviApp {
         let Some(ch) = self.channels.iter().find(|c| c.url == url) else {
             return;
         };
-        let (pos, dur, _) = self.mpv.as_ref().map(|m| m.playback_progress()).unwrap_or((0.0, 0.0, 0.0));
+        let (pos, dur, _) = self
+            .mpv
+            .as_ref()
+            .map(|m| m.playback_progress())
+            .unwrap_or((0.0, 0.0, 0.0));
         let shift = (ch.tvg_shift_hours as i64) * 3600;
         let rel = start - (prog.start_ts + shift) + pos as i64;
         let prog_len = prog.end_ts - prog.start_ts;
@@ -555,7 +603,11 @@ impl IptiviApp {
         let inner = div()
             .absolute()
             .when(focused, |d| {
-                d.top(px(-dy)).left(px(-dx)).w(px(w + 2.0 * dx)).h(px(h + 2.0 * dy)).shadow_lg()
+                d.top(px(-dy))
+                    .left(px(-dx))
+                    .w(px(w + 2.0 * dx))
+                    .h(px(h + 2.0 * dy))
+                    .shadow_lg()
             })
             .when(!focused, |d| d.top_0().left_0().w(px(w)).h(px(h)))
             .p_4()
@@ -604,7 +656,13 @@ impl IptiviApp {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(logo(if small_poster { 40.0 } else if poster { 56.0 } else { 52.0 }))
+                    .child(logo(if small_poster {
+                        40.0
+                    } else if poster {
+                        56.0
+                    } else {
+                        52.0
+                    }))
                     .child(
                         div()
                             .flex_1()
@@ -636,11 +694,17 @@ impl IptiviApp {
                                 .text_color(rgb(0x0B0E14))
                                 .child(format!("{n}")),
                         )
-                    })
+                    }),
             )
             .child(
                 div()
-                    .h(self.u(if poster && !small_poster { 36.0 } else if low { 30.0 } else { 58.0 }))
+                    .h(self.u(if poster && !small_poster {
+                        36.0
+                    } else if low {
+                        30.0
+                    } else {
+                        58.0
+                    }))
                     .overflow_hidden()
                     .line_height(relative(1.25))
                     .line_clamp(if low || poster { 1 } else { 2 })
@@ -671,7 +735,9 @@ impl IptiviApp {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .text_lg()
-                                    .when(poster, |d| d.font_weight(gpui::FontWeight::BOLD).text_color(rgb(0xF1F5F9)))
+                                    .when(poster, |d| {
+                                        d.font_weight(gpui::FontWeight::BOLD).text_color(rgb(0xF1F5F9))
+                                    })
                                     .when(!poster, |d| d.text_color(rgb(CAPTION)))
                                     .child(note),
                             )
@@ -702,27 +768,41 @@ impl IptiviApp {
                     ),
             );
         // a label on the top edge of the tile, drawn above its border: it never takes room from the name
-        let inner = div().absolute().top_0().left_0().size_full().child(inner).when(kind == Shelf::New, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .top(self.u(-14.0))
-                    .right(self.u(16.0))
-                    .px_3()
-                    .py_0p5()
-                    .rounded_full()
-                    .bg(rgb(0xF472B6))
-                    .text_base()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(rgb(0x0B0E14))
-                    .child("Новое"),
-            )
-        });
+        let inner = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .child(inner)
+            .when(kind == Shelf::New, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(self.u(-14.0))
+                        .right(self.u(16.0))
+                        .px_3()
+                        .py_0p5()
+                        .rounded_full()
+                        .bg(rgb(0xF472B6))
+                        .text_base()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgb(0x0B0E14))
+                        .child("Новое"),
+                )
+            });
         self.tile_shell(row, col, w, h, inner, cx)
     }
 
     /// The fixed-size place of a tile in the grid: hover moves the focus, a click opens it.
-    fn tile_shell(&self, row: usize, col: usize, w: f32, h: f32, inner: gpui::Div, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn tile_shell(
+        &self,
+        row: usize,
+        col: usize,
+        w: f32,
+        h: f32,
+        inner: gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         div()
             .id(("home-tile", row * 100 + col))
             .relative()
@@ -774,18 +854,21 @@ impl IptiviApp {
                 (self.import_in_progress.load(Ordering::SeqCst) && (self.import_manual || empty))
                     || self.home_notice.is_some(),
                 |d| {
-                    d.child(div().px_8().pb_3().child(
-                        if self.import_in_progress.load(Ordering::SeqCst) {
-                            self.loading_banner()
-                        } else {
-                            div()
-                                .text_lg()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(0xFBBF24))
-                                .child(self.home_notice.clone().unwrap_or_default())
-                                .into_any_element()
-                        },
-                    ))
+                    d.child(
+                        div()
+                            .px_8()
+                            .pb_3()
+                            .child(if self.import_in_progress.load(Ordering::SeqCst) {
+                                self.loading_banner()
+                            } else {
+                                div()
+                                    .text_lg()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xFBBF24))
+                                    .child(self.home_notice.clone().unwrap_or_default())
+                                    .into_any_element()
+                            }),
+                    )
                 },
             )
             .child(if empty {
@@ -828,7 +911,13 @@ impl IptiviApp {
                                     .flex()
                                     .items_center()
                                     .gap_3()
-                                    .child(svg().data(icon).size(self.u(30.0)).flex_shrink_0().text_color(rgb(accent)))
+                                    .child(
+                                        svg()
+                                            .data(icon)
+                                            .size(self.u(30.0))
+                                            .flex_shrink_0()
+                                            .text_color(rgb(accent)),
+                                    )
                                     .child(
                                         div()
                                             .flex_1()
@@ -868,7 +957,13 @@ impl IptiviApp {
                             .child(self.render_grid(r, row, layout, cx))
                             // the explanation goes under the tiles, never next to the title
                             .when(!row.hint.is_empty(), |d| {
-                                d.child(div().px(self.u(GRID_PAD)).text_base().text_color(rgb(0xB4BECB)).child(row.hint))
+                                d.child(
+                                    div()
+                                        .px(self.u(GRID_PAD))
+                                        .text_base()
+                                        .text_color(rgb(0xB4BECB))
+                                        .child(row.hint),
+                                )
                             })
                     }));
                 // Scrollable content must look scrollable: a visible bar and a hint while more is below.
@@ -878,7 +973,9 @@ impl IptiviApp {
                     .min_h_0()
                     .flex()
                     .child(scroller)
-                    .when(can_scroll, |d| d.child(self.scroll_controls_snap(&self.home_scroll, true, cx)))
+                    .when(can_scroll, |d| {
+                        d.child(self.scroll_controls_snap(&self.home_scroll, true, cx))
+                    })
                     .into_any_element()
             })
             .into_any_element()
@@ -888,7 +985,11 @@ impl IptiviApp {
         // Low windows (540 px) must still show both buttons with their hints.
         let low = self.last_win_h < 700.0;
         // One main way (filled, with a light frame: Enter presses it) and one spare way (outlined).
-        let way = |label: &'static str, hint: &'static str, main: bool, handler: Box<dyn Fn(&mut Self)>, cx: &mut Context<Self>| {
+        let way = |label: &'static str,
+                   hint: &'static str,
+                   main: bool,
+                   handler: Box<dyn Fn(&mut Self)>,
+                   cx: &mut Context<Self>| {
             div()
                 .w_full()
                 .flex()
@@ -908,10 +1009,15 @@ impl IptiviApp {
                         .text_color(rgb(0xFFFFFF))
                         .cursor_pointer()
                         .when(main, |d| {
-                            d.bg(rgb(0x2563EB)).border_4().border_color(rgb(0x93C5FD)).hover(|s| s.bg(rgb(0x3B82F6)))
+                            d.bg(rgb(0x2563EB))
+                                .border_4()
+                                .border_color(rgb(0x93C5FD))
+                                .hover(|s| s.bg(rgb(0x3B82F6)))
                         })
                         .when(!main, |d| {
-                            d.border_2().border_color(rgb(0x64748B)).hover(|s| s.bg(rgb(0x1E2738)).border_color(rgb(0xC0C8D2)))
+                            d.border_2()
+                                .border_color(rgb(0x64748B))
+                                .hover(|s| s.bg(rgb(0x1E2738)).border_color(rgb(0xC0C8D2)))
                         })
                         .on_mouse_down(
                             MouseButton::Left,
@@ -934,7 +1040,8 @@ impl IptiviApp {
                 div()
                     .w_full()
                     .max_w(self.u(820.0))
-                    .when(low, |d| d.px_8().py_5()).when(!low, |d| d.p_10())
+                    .when(low, |d| d.px_8().py_5())
+                    .when(!low, |d| d.p_10())
                     .rounded_2xl()
                     .bg(rgb(0x111620))
                     .border_1()
@@ -942,7 +1049,8 @@ impl IptiviApp {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .when(low, |d| d.gap_3()).when(!low, |d| d.gap_6())
+                    .when(low, |d| d.gap_3())
+                    .when(!low, |d| d.gap_6())
                     .child(
                         div()
                             .text_size(self.u(if low { 30.0 } else { 40.0 }))
@@ -950,11 +1058,9 @@ impl IptiviApp {
                             .child("Добро пожаловать"),
                     )
                     .child(
-                        div()
-                            .text_xl()
-                            .text_center()
-                            .text_color(rgb(HINT))
-                            .child("Чтобы смотреть телевизор, добавьте список каналов. Ссылку на него даёт ваш провайдер."),
+                        div().text_xl().text_center().text_color(rgb(HINT)).child(
+                            "Чтобы смотреть телевизор, добавьте список каналов. Ссылку на него даёт ваш провайдер.",
+                        ),
                     )
                     .child(way(
                         "Добавить каналы с телефона",
@@ -993,7 +1099,13 @@ impl IptiviApp {
     }
 
     /// One settings line for a stored on/off option.
-    fn flag_row(&self, key: &'static str, title: &'static str, hint: &'static str, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn flag_row(
+        &self,
+        key: &'static str,
+        title: &'static str,
+        hint: &'static str,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         self.switch_row(
             title,
             hint,
@@ -1070,27 +1182,44 @@ impl IptiviApp {
     /// Settings card: what the home screen shows, start-up behaviour, statistics.
     pub(super) fn render_home_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         settings_card("Главная страница")
-            .child(self.flag_row("start_on_home", "При запуске открывать главную", "Если выключить, сразу включится последний канал", cx))
-            .child(self.flag_row("home_resume", "Продолжить", "Последний канал и недосмотренные передачи", cx))
+            .child(self.flag_row(
+                "start_on_home",
+                "При запуске открывать главную",
+                "Если выключить, сразу включится последний канал",
+                cx,
+            ))
+            .child(self.flag_row(
+                "home_resume",
+                "Продолжить",
+                "Последний канал и недосмотренные передачи",
+                cx,
+            ))
             .child(self.flag_row("home_favorites", "Избранное", "", cx))
             .child(self.flag_row("home_typical", "Обычно в это время вы смотрите", "", cx))
             .child(self.flag_row("home_frequent", "Чаще всего вы смотрите", "", cx))
             .child(self.flag_row("home_new", "Попробуйте новое", "Каналы, которые вы ещё не смотрели", cx))
-            .child(self.flag_row("home_facts", "Интересные факты о просмотре", "Плитка с вашей статистикой на главной", cx))
-            .child(self.flag_row("stats_enabled", "Запоминать, что вы смотрите", "Нужно для рядов выше. Хранится только на этом устройстве", cx))
-            .child(
-                div().pt_2().flex().child(big_btn(
-                    "Очистить историю просмотров",
-                    false,
-                    cx.listener(|this, _, _, cx| {
-                        this.clear_statistics();
-                        cx.notify();
-                    }),
-                )),
-            )
+            .child(self.flag_row(
+                "home_facts",
+                "Интересные факты о просмотре",
+                "Плитка с вашей статистикой на главной",
+                cx,
+            ))
+            .child(self.flag_row(
+                "stats_enabled",
+                "Запоминать, что вы смотрите",
+                "Нужно для рядов выше. Хранится только на этом устройстве",
+                cx,
+            ))
+            .child(div().pt_2().flex().child(big_btn(
+                "Очистить историю просмотров",
+                false,
+                cx.listener(|this, _, _, cx| {
+                    this.clear_statistics();
+                    cx.notify();
+                }),
+            )))
             .into_any_element()
     }
-
 
     /// Scroll controls that work with a mouse that only clicks (wheels are often unreliable):
     /// big up/down buttons and a bar that can be clicked and dragged. Put it inside a `relative`
@@ -1102,16 +1231,32 @@ impl IptiviApp {
     /// Same, but with `snap` the arrows stop at the tops of the children (whole shelves).
     /// Only the snapping (home) controls grow with the interface scale: other screens reserve a
     /// fixed 52 px for them. shortcut: pass the scale explicitly once those screens scale their margin.
-    pub(super) fn scroll_controls_snap(&self, handle: &ScrollHandle, snap: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn scroll_controls_snap(
+        &self,
+        handle: &ScrollHandle,
+        snap: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         self.scroll_controls_with(handle, snap, 0.0, cx)
     }
 
     /// For lists of equal rows: the arrows move by whole rows (`pitch` px), so no row is cut in half.
-    pub(super) fn scroll_controls_rows(&self, handle: &ScrollHandle, pitch: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn scroll_controls_rows(
+        &self,
+        handle: &ScrollHandle,
+        pitch: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         self.scroll_controls_with(handle, false, pitch, cx)
     }
 
-    fn scroll_controls_with(&self, handle: &ScrollHandle, snap: bool, pitch: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn scroll_controls_with(
+        &self,
+        handle: &ScrollHandle,
+        snap: bool,
+        pitch: f32,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let k = self.ui_k;
         let max_y = f32::from(handle.max_offset().y);
         let off_y = -f32::from(handle.offset().y);
@@ -1263,7 +1408,13 @@ impl IptiviApp {
 
     /// One section of tiles: a grid that wraps onto new lines by window width (no sideways
     /// scrolling). Every shelf has its own tile shape; the padding leaves room for the lifted tile.
-    fn render_grid(&self, r: usize, row: &HomeRow, (cols, tile_w): (usize, f32), cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn render_grid(
+        &self,
+        r: usize,
+        row: &HomeRow,
+        (cols, tile_w): (usize, f32),
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let (_, w, h) = self.shelf_layout(row.kind, cols, tile_w);
         div()
             .w_full()
@@ -1273,23 +1424,39 @@ impl IptiviApp {
             .flex_wrap()
             .gap(self.u(home::GRID_GAP))
             .p(self.u(GRID_PAD))
-            .children(row.tiles.iter().enumerate().map(|(c, tile)| self.home_tile_view(r, c, row.kind, tile, (w, h), cx)))
+            .children(
+                row.tiles
+                    .iter()
+                    .enumerate()
+                    .map(|(c, tile)| self.home_tile_view(r, c, row.kind, tile, (w, h), cx)),
+            )
             .into_any_element()
     }
 
     /// The statistics block: one fact at a time, a click shows the next one. Calm colours: it is
     /// information, not a channel.
-    fn home_info_tile(&self, row: usize, col: usize, focused: bool, (w, h): (f32, f32), cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn home_info_tile(
+        &self,
+        row: usize,
+        col: usize,
+        focused: bool,
+        (w, h): (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let n = self.home_facts.len().max(1);
         let day = (Self::now_ts() / 86_400) as usize;
         let fact = self.home_facts.get((day + self.home_fact_idx) % n);
-        let (title, body) = fact
-            .map(|f| (f.title.to_string(), f.body.clone()))
-            .unwrap_or_default();
+        let (title, body) = fact.map(|f| (f.title.to_string(), f.body.clone())).unwrap_or_default();
         let (dx, dy) = (w * LIFT, h * LIFT);
         let inner = div()
             .absolute()
-            .when(focused, |d| d.top(px(-dy)).left(px(-dx)).w(px(w + 2.0 * dx)).h(px(h + 2.0 * dy)).shadow_lg())
+            .when(focused, |d| {
+                d.top(px(-dy))
+                    .left(px(-dx))
+                    .w(px(w + 2.0 * dx))
+                    .h(px(h + 2.0 * dy))
+                    .shadow_lg()
+            })
             .when(!focused, |d| d.top_0().left_0().w(px(w)).h(px(h)))
             .p_4()
             .rounded_2xl()
@@ -1299,7 +1466,13 @@ impl IptiviApp {
             .flex()
             .flex_col()
             .justify_between()
-            .child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(CAPTION)).child(title))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(CAPTION))
+                    .child(title),
+            )
             .child(
                 div()
                     .flex_1()
@@ -1311,12 +1484,11 @@ impl IptiviApp {
                     .text_color(rgb(0xF8FAFC))
                     .child(body),
             )
-            .child(
-                div()
-                    .text_base()
-                    .text_color(rgb(CAPTION))
-                    .child(if n > 1 { "Нажмите: ещё факт" } else { "" }),
-            );
+            .child(div().text_base().text_color(rgb(CAPTION)).child(if n > 1 {
+                "Нажмите: ещё факт"
+            } else {
+                ""
+            }));
         self.tile_shell(row, col, w, h, inner, cx)
     }
 }

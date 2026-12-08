@@ -8,8 +8,7 @@ use std::time::Duration;
 use x11rb::connection::Connection;
 use x11rb::protocol::shape::{self, SK, SO};
 use x11rb::protocol::xproto::{
-    ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux,
-    EventMask, WindowClass,
+    ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 
@@ -26,12 +25,9 @@ pub struct X11VideoSurface {
 impl X11VideoSurface {
     /// Creates an unmapped or mapped X11 child window under `parent_win`.
     pub fn new(parent_win: u32, x: i16, y: i16, width: u16, height: u16) -> Result<Self, String> {
-        let (conn, screen_num) =
-            RustConnection::connect(None).map_err(|e| format!("X11 connect failed: {e}"))?;
+        let (conn, screen_num) = RustConnection::connect(None).map_err(|e| format!("X11 connect failed: {e}"))?;
         let screen = &conn.setup().roots[screen_num];
-        let child_win = conn
-            .generate_id()
-            .map_err(|e| format!("X11 generate_id failed: {e}"))?;
+        let child_win = conn.generate_id().map_err(|e| format!("X11 generate_id failed: {e}"))?;
 
         let aux = CreateWindowAux::new()
             .background_pixel(screen.black_pixel)
@@ -73,8 +69,7 @@ impl X11VideoSurface {
 
         conn.map_window(child_win)
             .map_err(|e| format!("X11 map_window failed: {e}"))?;
-        conn.flush()
-            .map_err(|e| format!("X11 flush failed: {e}"))?;
+        conn.flush().map_err(|e| format!("X11 flush failed: {e}"))?;
         // Roundtrip sync so the X11 server guarantees `child_win` exists before libmpv opens it.
         let _ = conn.get_input_focus().map(|c| c.reply());
 
@@ -89,7 +84,9 @@ impl X11VideoSurface {
     /// Hides or shows the mouse pointer (X11 XFixes, only for this program; gone when it exits).
     pub fn set_cursor_hidden(&self, hide: bool) {
         use x11rb::protocol::xfixes::{self, ConnectionExt as _};
-        let Ok(mut state) = self.cursor_hidden.lock() else { return };
+        let Ok(mut state) = self.cursor_hidden.lock() else {
+            return;
+        };
         if *state == hide {
             return;
         }
@@ -119,11 +116,7 @@ impl X11VideoSurface {
         }
         if visible && width > 0 && height > 0 {
             let _ = self.conn.map_window(self.child_win);
-            let aux = ConfigureWindowAux::new()
-                .x(x)
-                .y(y)
-                .width(width)
-                .height(height);
+            let aux = ConfigureWindowAux::new().x(x).y(y).width(width).height(height);
             let _ = self.conn.configure_window(self.child_win, &aux);
             let keep = height.saturating_sub(clip_bottom);
             if clip_bottom > 0 && keep > 0 {
@@ -257,7 +250,11 @@ impl MpvEngine {
         // frames on every channel switch, measured). VAAPI first works on Intel/AMD and most boards;
         // the rest of the list is the old behaviour.
         // Only known values reach libmpv (the setting lives in a file anyone with the account can edit).
-        let hwdec = if matches!(hwdec, "auto-copy" | "no" | "auto-safe" | "auto") { hwdec } else { "auto-copy" };
+        let hwdec = if matches!(hwdec, "auto-copy" | "no" | "auto-safe" | "auto") {
+            hwdec
+        } else {
+            "auto-copy"
+        };
         let low_mem = hwdec == "no";
         let hwdec_opt = if hwdec == "auto-copy" {
             "vaapi-copy,nvdec-copy,auto-copy".to_string()
@@ -288,7 +285,12 @@ impl MpvEngine {
             // The video window is click-through by its own X11 input shape anyway.
             // ytdl would start a user-installed yt-dlp with the (secret-bearing) URL of every channel that
             // fails to open; IPTV streams never need it.
-            for (name, value) in [("ytdl", "no"), ("input-vo-keyboard", "no"), ("input-cursor", "no"), ("input-cursor-passthrough", "yes")] {
+            for (name, value) in [
+                ("ytdl", "no"),
+                ("input-vo-keyboard", "no"),
+                ("input-cursor", "no"),
+                ("input-cursor-passthrough", "yes"),
+            ] {
                 if init.set_option(name, value).is_err() {
                     crate::logger::log_warn(&format!("libmpv has no option {name}, skipped"));
                 }
@@ -392,9 +394,7 @@ impl MpvEngine {
                         let hw: String = mpv.get_property("hwdec-current").unwrap_or_default();
                         let w: i64 = mpv.get_property("video-params/w").unwrap_or(0);
                         let h: i64 = mpv.get_property("video-params/h").unwrap_or(0);
-                        crate::logger::log_info(&format!(
-                            "Playing: vo={vo} hwdec={hw} {w}x{h}"
-                        ));
+                        crate::logger::log_info(&format!("Playing: vo={vo} hwdec={hw} {w}x{h}"));
                     }
                 }
             }
@@ -430,10 +430,15 @@ impl MpvEngine {
                 self.timeshift_max_mb,
                 crate::housekeeping::free_bytes(&crate::housekeeping::timeshift_dir()),
             );
-            self.pause_cap_bytes.store(u64::from(cap_mb) * 1024 * 1024, Ordering::SeqCst);
+            self.pause_cap_bytes
+                .store(u64::from(cap_mb) * 1024 * 1024, Ordering::SeqCst);
             let _ = self.mpv.set_property("cache-on-disk", "yes");
-            let _ = self.mpv.set_property("demuxer-max-bytes", format!("{cap_mb}MiB").as_str());
-            let _ = self.mpv.set_property("demuxer-max-back-bytes", format!("{}MiB", cap_mb / 2).as_str());
+            let _ = self
+                .mpv
+                .set_property("demuxer-max-bytes", format!("{cap_mb}MiB").as_str());
+            let _ = self
+                .mpv
+                .set_property("demuxer-max-back-bytes", format!("{}MiB", cap_mb / 2).as_str());
         } else {
             self.pause_cap_bytes.store(0, Ordering::SeqCst);
             let _ = self.mpv.set_property("demuxer-max-bytes", self.normal_buffers.0);
@@ -543,7 +548,12 @@ impl MpvEngine {
     /// What mpv itself says about its window: size and the black bars around the picture, in real
     /// pixels (w, h, left, right, top, bottom). None until the first frame is shown.
     pub fn osd_geometry(&self) -> Option<[u32; 6]> {
-        let get = |n: &str| self.mpv.get_property::<i64>(&format!("osd-dimensions/{n}")).unwrap_or(0).max(0) as u32;
+        let get = |n: &str| {
+            self.mpv
+                .get_property::<i64>(&format!("osd-dimensions/{n}"))
+                .unwrap_or(0)
+                .max(0) as u32
+        };
         let g = [get("w"), get("h"), get("ml"), get("mr"), get("mt"), get("mb")];
         (g[0] > 0 && g[1] > 0 && g[2] + g[3] < g[0] && g[4] + g[5] < g[1]).then_some(g)
     }
@@ -551,13 +561,27 @@ impl MpvEngine {
     /// `w`,`h`: the video window as the interface sees it (used only before mpv reports its own
     /// size). `scale` turns interface pixels into real ones. Everything is drawn in mpv's own
     /// coordinates, so the panel sits exactly on the lower edge of the picture at any window size.
-    pub fn show_captions(&self, geo: Option<[u32; 6]>, w: u32, h: u32, bottom: u32, scale: f32, k: f32, lines: &[CaptionLine]) {
+    pub fn show_captions(
+        &self,
+        geo: Option<[u32; 6]>,
+        w: u32,
+        h: u32,
+        bottom: u32,
+        scale: f32,
+        k: f32,
+        lines: &[CaptionLine],
+    ) {
         let [cw, ch, ml, mr, mt, mb] = geo.unwrap_or([w, h, 0, 0, 0, 0]);
         let ke = if geo.is_some() { k * scale } else { k };
         let (w, h) = (cw.max(1), ch.max(1));
         let hf = h as f32;
         // Full screen: the control bar covers the lower edge, the text stays above it.
-        let bottom = if geo.is_some() { (bottom as f32 * scale).round() as u32 } else { bottom }.max(mb);
+        let bottom = if geo.is_some() {
+            (bottom as f32 * scale).round() as u32
+        } else {
+            bottom
+        }
+        .max(mb);
         let pic_w = (w - ml - mr).max(1) as f32;
         let pic_h = (hf - mt as f32 - bottom as f32).max(hf * 0.3);
         let line_h: f32 = lines.iter().map(|l| l.size as f32 * scale * 1.25).sum();
@@ -573,9 +597,10 @@ impl MpvEngine {
             pw = pic_w,
         );
         let size = |id: &str, data: &str| {
-            let _ = self
-                .mpv
-                .command("osd-overlay", &[id, "ass-events", data, w.to_string().as_str(), h.to_string().as_str()]);
+            let _ = self.mpv.command(
+                "osd-overlay",
+                &[id, "ass-events", data, w.to_string().as_str(), h.to_string().as_str()],
+            );
         };
         size("3", &ass);
         // Text lines, bottom-left; each line is cut so that it does not run off the canvas.
@@ -603,7 +628,9 @@ impl MpvEngine {
         let y = hf - bottom as f32 - 22.0 * ke;
         size(
             "4",
-            &format!("{{\\an1\\pos({left:.0},{y:.0})\\q2\\bord3\\3c&H000000&\\3a&H60&\\shad1\\4c&H000000&\\4a&H70&}}{text}"),
+            &format!(
+                "{{\\an1\\pos({left:.0},{y:.0})\\q2\\bord3\\3c&H000000&\\3a&H60&\\shad1\\4c&H000000&\\4a&H70&}}{text}"
+            ),
         );
     }
 
@@ -620,7 +647,9 @@ impl MpvEngine {
             escape_ass(clock),
             escape_ass(sub),
         );
-        let _ = self.mpv.command("osd-overlay", &["2", "ass-events", ass.as_str(), "1280", "720"]);
+        let _ = self
+            .mpv
+            .command("osd-overlay", &["2", "ass-events", ass.as_str(), "1280", "720"]);
     }
 
     pub fn hide_big_time(&self) {
@@ -690,7 +719,10 @@ mod tests {
 
     #[test]
     fn forward_bytes_are_read_from_cache_state() {
-        assert_eq!(super::parse_forward_bytes(r#"{"fw-bytes":1234,"total-bytes":5}"#), Some(1234));
+        assert_eq!(
+            super::parse_forward_bytes(r#"{"fw-bytes":1234,"total-bytes":5}"#),
+            Some(1234)
+        );
         assert_eq!(super::parse_forward_bytes("{}"), None);
     }
 
@@ -703,4 +735,3 @@ mod tests {
         assert!(super::escape_ass(&"x".repeat(1000)).chars().count() <= 300);
     }
 }
-

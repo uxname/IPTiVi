@@ -13,7 +13,10 @@ impl IptiviApp {
             return (h.to_string(), true);
         }
         if self.slow_wait() {
-            return ("Долго нет данных. Проверьте интернет или выберите другой канал".to_string(), true);
+            return (
+                "Долго нет данных. Проверьте интернет или выберите другой канал".to_string(),
+                true,
+            );
         }
         if self.paused
             && !self.is_playing_archive
@@ -23,12 +26,16 @@ impl IptiviApp {
             let text = match left {
                 PauseLeft::Unknown => "Пауза: запись для продолжения идёт".to_string(),
                 PauseLeft::Secs(s) => format!("Пауза: можно стоять ещё около {}", duration_words(s)),
-                PauseLeft::Full => "Память паузы заполнена: после «Продолжить» запись дойдёт до конца, потом включится прямой эфир".to_string(),
+                PauseLeft::Full => {
+                    "Память паузы заполнена: после «Продолжить» запись дойдёт до конца, потом включится прямой эфир"
+                        .to_string()
+                }
             };
             return (text, matches!(left, PauseLeft::Full));
         }
         let lag = if self.is_playing_archive {
-            self.archive_wall_pos().map(|w| (self.live_picture_wall(now) - w).max(0))
+            self.archive_wall_pos()
+                .map(|w| (self.live_picture_wall(now) - w).max(0))
         } else if self.paused {
             self.pause_started_ts.map(|t| (now - t).max(0))
         } else {
@@ -58,11 +65,26 @@ impl IptiviApp {
         };
         let (note, warn) = self.caption_note(ch, next_p, Self::now_ts());
         let mut lines = vec![
-            CaptionLine { text: ch.name.clone(), size: size(20.0), color: "E1D5CB", bold: true },
-            CaptionLine { text: title, size: size(30.0), color: "FFFFFF", bold: true },
+            CaptionLine {
+                text: ch.name.clone(),
+                size: size(20.0),
+                color: "E1D5CB",
+                bold: true,
+            },
+            CaptionLine {
+                text: title,
+                size: size(30.0),
+                color: "FFFFFF",
+                bold: true,
+            },
         ];
         if !note.is_empty() {
-            lines.push(CaptionLine { text: note, size: size(21.0), color: if warn { "24BFFB" } else { "E1D5CB" }, bold: false });
+            lines.push(CaptionLine {
+                text: note,
+                size: size(21.0),
+                color: if warn { "24BFFB" } else { "E1D5CB" },
+                bold: false,
+            });
         }
         lines
     }
@@ -71,11 +93,18 @@ impl IptiviApp {
     pub(super) fn sync_captions(&mut self, window: &Window) {
         let show = self.active_view == ActiveView::Player && (!self.fullscreen || self.osd_visible);
         let lines = if show { self.caption_lines() } else { Vec::new() };
-        let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
+        let (w, h) = (
+            f32::from(window.viewport_size().width),
+            f32::from(window.viewport_size().height),
+        );
         let vw = (w - self.sidebar_px(w)).max(1.0).round() as u32;
         let bar = self.bar_h();
         // Full screen: the control bar covers the lower edge of the picture, the text stays above it.
-        let (vh, bottom) = if self.fullscreen { (h.round() as u32, bar.round() as u32) } else { ((h - bar).max(1.0).round() as u32, 0) };
+        let (vh, bottom) = if self.fullscreen {
+            (h.round() as u32, bar.round() as u32)
+        } else {
+            ((h - bar).max(1.0).round() as u32, 0)
+        };
         // Asking mpv on every frame is needless: its picture changes rarely.
         if self.caption_margins.1.elapsed() >= Duration::from_millis(500) {
             if let Some(m) = &self.mpv {

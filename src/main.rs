@@ -51,9 +51,7 @@ fn main() {
 
     // On Debian + KDE (Wayland with XWayland), prefer X11/XWayland unless
     // IPTIVI_NATIVE_WAYLAND=1 is explicitly set, so libmpv can embed zero-copy via `wid`.
-    if std::env::var_os("IPTIVI_NATIVE_WAYLAND").is_none()
-        && std::env::var_os("DISPLAY").is_some()
-    {
+    if std::env::var_os("IPTIVI_NATIVE_WAYLAND").is_none() && std::env::var_os("DISPLAY").is_some() {
         unsafe {
             std::env::remove_var("WAYLAND_DISPLAY");
         }
@@ -92,7 +90,9 @@ fn main() {
     let db = match Database::open_or_recover(&db_path) {
         Ok((db, moved)) => {
             if let Some(name) = moved {
-                logger::log_error(&format!("Database file was damaged and moved to {name}; a new one was created"));
+                logger::log_error(&format!(
+                    "Database file was damaged and moved to {name}; a new one was created"
+                ));
                 let _ = db.save_setting("db_recovered", &name);
             }
             db
@@ -110,7 +110,10 @@ fn main() {
         let freed = housekeeping::clean_dir_files(&housekeeping::timeshift_dir())
             + housekeeping::remove_stale_staging(&db_path);
         if freed > 0 {
-            logger::log_info(&format!("Removed {} MB of leftovers of an earlier crash", freed / (1024 * 1024)));
+            logger::log_info(&format!(
+                "Removed {} MB of leftovers of an earlier crash",
+                freed / (1024 * 1024)
+            ));
         }
         // A database file that is mostly free space is rewritten in the background (rare).
         let compact_path = db_path.clone();
@@ -145,16 +148,12 @@ fn main() {
         let sid = db
             .upsert_source(&app::default_catalog_name(m3u_loc), m3u_loc, "", now_ts)
             .expect("Failed to upsert source");
-        let (ch_count, epg_url) = db
-            .import_m3u_atomic(sid, reader)
-            .expect("Failed to import M3U");
+        let (ch_count, epg_url) = db.import_m3u_atomic(sid, reader).expect("Failed to import M3U");
         println!("Imported channels: {ch_count}");
         if let Some(epg) = epg_url {
             println!("Importing EPG from: {epg}");
             let epg_reader = app::open_location_reader(&epg, app::MAX_XMLTV_BYTES).expect("Failed to open EPG");
-            let epg_count = db
-                .import_xmltv_atomic(sid, epg_reader)
-                .expect("Failed to import XMLTV");
+            let epg_count = db.import_xmltv_atomic(sid, epg_reader).expect("Failed to import XMLTV");
             println!("Imported EPG programmes: {epg_count}");
         }
         return;

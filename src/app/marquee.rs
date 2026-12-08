@@ -38,7 +38,13 @@ impl IptiviApp {
         run: bool,
     ) -> gpui::AnyElement {
         let still = |text: String| {
-            div().h(px(line_h)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(text).into_any_element()
+            div()
+                .h(px(line_h))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(text)
+                .into_any_element()
         };
         if !run || text.is_empty() {
             return still(text);
@@ -77,7 +83,9 @@ impl IptiviApp {
                     .child(text)
                     .with_animation(
                         gpui::ElementId::Name(id.into()),
-                        gpui::Animation::new(Duration::from_millis(ms)).repeat().with_max_fps(30.0),
+                        gpui::Animation::new(Duration::from_millis(ms))
+                            .repeat()
+                            .with_max_fps(30.0),
                         move |d, t| d.left(px(-over * glide(t, rest))),
                     ),
             )
