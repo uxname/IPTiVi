@@ -95,15 +95,15 @@ impl IptiviApp {
         } else if self.last_buffering && self.reserve_filling {
             ("КОПИМ".to_string(), rgb(0x0F766E))
         } else if self.last_buffering {
-            ("ЖДЁМ...".to_string(), rgb(0xD97706))
+            ("ЖДЁМ…".to_string(), rgb(0xB45309))
         } else if self.is_playing_archive {
-            ("АРХИВ".to_string(), rgb(0x059669))
+            ("АРХИВ".to_string(), rgb(0x047857))
         } else if self.paused {
-            ("ПАУЗА".to_string(), rgb(0xD97706))
+            ("ПАУЗА".to_string(), rgb(0x475569))
         } else if let Some(b) = reserve_badge {
             (b, rgb(0x0F766E))
         } else {
-            ("ЭФИР".to_string(), rgb(0x0284C7))
+            ("ЭФИР".to_string(), rgb(0x0369A1))
         };
         let shift = selected.map(|c| (c.tvg_shift_hours as i64) * 3600).unwrap_or(0);
         let left_time_label = if let Some(w) = archive_wall {
@@ -505,7 +505,7 @@ impl IptiviApp {
                                             .w(self.u(54.0))
                                             .h(self.u(54.0))
                                             .rounded_full()
-                                            .bg(if self.paused { rgb(0xF59E0B) } else { rgb(0x2563EB) })
+                                            .bg(rgb(0x2563EB))
                                             .hover(|s| s.bg(rgb(0x3B82F6)))
                                             .flex()
                                             .items_center()
@@ -712,20 +712,20 @@ impl IptiviApp {
             .whitespace_nowrap()
             .text_base()
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .bg(if behind { rgb(0x059669) } else { rgb(0x161E2E) })
+            .bg(if behind { rgb(0x0369A1) } else { rgb(0x161E2E) })
             .border_1()
-            .border_color(if behind { rgb(0x34D399) } else { rgb(0x232E42) })
+            .border_color(if behind { rgb(0x38BDF8) } else { rgb(0x232E42) })
             .text_color(if behind { rgb(0xF8FAFC) } else { rgb(0x94A3B8) })
             .child(svg().data(icons::LIVE_DOT).size(self.u(18.0)).text_color(if behind {
                 rgb(0xF8FAFC)
             } else {
-                rgb(0x34D399)
+                rgb(0x38BDF8)
             }))
             .when(!short, |d| {
                 d.child(if behind { "К эфиру" } else { "В эфире" })
             });
         if behind {
-            base.hover(|s| s.bg(rgb(0x10B981)))
+            base.hover(|s| s.bg(rgb(0x0284C7)))
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, handler)
         } else {

@@ -167,7 +167,7 @@ impl IptiviApp {
                                         cx.notify();
                                     }),
                                 )
-                                .child(svg().data(icons::SEARCH).size(self.u(20.0)).text_color(rgb(0x64748B)))
+                                .child(svg().data(icons::SEARCH).size(self.u(20.0)).text_color(rgb(0x94A3B8)))
                                 .child(
                                     self.field_mouse(FocusedInput::Search, cx)
                                         .flex_1()
@@ -179,7 +179,7 @@ impl IptiviApp {
                                             &FocusedInput::Search,
                                             "Поиск канала...",
                                             rgb(0xF8FAFC),
-                                            rgb(0x64748B),
+                                            rgb(0x94A3B8),
                                         )),
                                 )
                                 .when(!self.search_query.is_empty(), |d| {
