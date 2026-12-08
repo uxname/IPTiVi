@@ -33,6 +33,11 @@ keyboard and simply watch. The interface is scaled for a 1080p TV, the wheel of 
   with an honest "you can pause for about N more minutes" line. The seek bar shows in different colors where you can
   jump and where you cannot.
 - Captions over the picture (channel, what is on now, what is next) on a dark panel, readable on any frame.
+- Reserve viewing for a weak or unstable connection (Settings: 1, 3, 10 or 30 minutes; key `R` for one channel): the player
+  stores the live stream on disk first, then plays without freezes. If the picture keeps freezing, it offers to switch the
+  mode on. The panel shows how much is stored and whether it grows or melts. Honest limits: a live stream cannot be
+  downloaded faster than real time, so a 3-minute reserve takes about 3 minutes of waiting; it needs free disk space; after
+  the stored part runs out the picture can stand still for 10–20 seconds with a new mpv before the stream returns.
 - "Weak computer" mode (software decoding, `vo=x11`).
 - Adding a list from a phone: a QR code opens a small page in your home network (short-lived, secret address).
 - "Undo" instead of "are you sure?", a clear "no internet" banner, first-run hint, hidden mouse pointer in full screen.

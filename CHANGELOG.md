@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
 ### Added
 - Reserve viewing for a weak or unstable connection: presets of 1, 3, 10 and 30 minutes (Settings), a one-channel
   choice (key `R`) and an offer when the picture keeps freezing. The player stores the live stream on disk first
@@ -15,6 +17,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - "Save problem report" button (Settings → Help): one text file with the last log lines and a few facts about the
   system; links, addresses, passwords, keys, e-mails and names of lists and channels are cut out. Nothing is sent.
 - The log writer cuts addresses and keys out of every message it writes (network and mpv errors carry whole links).
+
+### Fixed
+- The switch "Название канала на экране" turned itself off: it showed the transient "panel is visible" flag instead of a
+  setting. It is now a saved setting (on by default) that only controls the panel after a channel change.
+- ffmpeg messages with segment addresses and signatures no longer appear in the terminal (libmpv gave ffmpeg its printing
+  handler back whenever an engine was destroyed, for example when the picture mode was switched).
+- The "no internet" banner no longer covers the title of the screen: it sits at the bottom, above the undo pill.
+- Buttons of the reserve strip ("Start now", "Turn the reserve off", "Turn on", "Not now") no longer touch its edges.
+- A test that depended on fixed dates failed after 8 December; it now follows the clock.
 
 ## [0.1.2] - 2026-12-08
 
