@@ -20,7 +20,7 @@ rusqlite = "0.43.0"
 quick-xml = "0.42.0"
 ureq = { version = "3", features = ["platform-verifier"] }
 chrono = "0.4"
-x11rb = { version = "0.13", features = ["shape", "xfixes"] }
+x11rb = { version = "0.14", features = ["shape", "xfixes"] }
 raw-window-handle = "0.6"
 dirs = "6"
 libc = "0.2"
