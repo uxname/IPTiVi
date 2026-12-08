@@ -213,3 +213,32 @@ fn measure_pause_buffer() {
     }
     let _ = s1.kill();
 }
+
+/// Plays `IPTIVI_URL` headless for `IPTIVI_SECS` seconds so that the caller can count what reaches stderr:
+/// `IPTIVI_URL=<hls url> IPTIVI_SECS=60 cargo test --release noise_probe -- --ignored --nocapture 2>err.txt`
+#[test]
+#[ignore]
+fn noise_probe() {
+    let Ok(url) = std::env::var("IPTIVI_URL") else {
+        return;
+    };
+    unsafe {
+        std::env::set_var("IPTIVI_HEADLESS", "1");
+    }
+    let secs: u64 = std::env::var("IPTIVI_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(30);
+    // IPTIVI_REINIT=1: an engine is created and dropped first, like `set_decode_mode` does.
+    // IPTIVI_REINIT=2: the old engine is destroyed only AFTER the new one exists (an Arc kept alive elsewhere).
+    let reinit = std::env::var("IPTIVI_REINIT").unwrap_or_default();
+    if reinit == "1" {
+        drop(MpvEngine::new(None, "auto-copy", 64).expect("first engine"));
+    }
+    let old = (reinit == "2").then(|| MpvEngine::new(None, "auto-copy", 64).expect("first engine"));
+    let e = MpvEngine::new(None, "auto-copy", 64).expect("engine");
+    drop(old);
+    e.play_debounced(url);
+    wait(secs);
+    println!("time-pos={:?}", e.mpv.get_property::<f64>("time-pos"));
+}
