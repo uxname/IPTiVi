@@ -42,6 +42,20 @@ keyboard and simply watch. The interface is scaled for a 1080p TV, the wheel of 
 - Adding a list from a phone: a QR code opens a small page in your home network (short-lived, secret address).
 - "Undo" instead of "are you sure?", a clear "no internet" banner, first-run hint, hidden mouse pointer in full screen.
 
+## Screenshots
+
+All pictures are made in the program itself on invented data (made-up channels and programmes, a generated picture):
+no real channels, addresses or accounts are shown.
+
+| | |
+|---|---|
+| ![Home page: continue watching and favorites](docs/screenshots/home.png) | ![Player: channel and programme over the picture, pause and the "К эфиру" (back to live) button](docs/screenshots/player.png) |
+| **Home.** "Continue", favorites, what you usually watch at this time. | **Player.** Captions over the picture, a calm control bar, a green "К эфиру" button when you are behind the live edge. |
+| ![Search through all channels: favorites first, then the rest](docs/screenshots/search.png) | ![Programme guide of a channel with archive marks](docs/screenshots/guide.png) |
+| **Search** looks through all channels, favorites first, like Apple TV. | **Programme guide** with "Архив" (archive), "В эфире" (on air) and "Скоро" (soon) marks. |
+| ![Reserve viewing: storing a reserve before playing](docs/screenshots/reserve.png) | ![Settings, Help card: save a problem report without links and passwords](docs/screenshots/help.png) |
+| **Reserve viewing** for a bad connection: the stream is stored first, then plays without freezes. | **Help → Save problem report**: one file for the developer, links and names are cut out. |
+
 ## Requirements
 
 - Linux x86_64 with **X11 or XWayland** (native Wayland cannot embed the video).
