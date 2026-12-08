@@ -651,6 +651,17 @@ impl MpvEngine {
         (pos.max(0.0), dur.max(0.0), cache_dur.max(0.0))
     }
 
+    /// Versions and the chosen output, for the problem report (no addresses, no titles).
+    pub fn diag(&self) -> Vec<(String, String)> {
+        let get = |n: &str| self.mpv.get_property::<String>(n).unwrap_or_else(|_| "—".to_string());
+        vec![
+            ("libmpv".to_string(), get("mpv-version")),
+            ("ffmpeg".to_string(), get("ffmpeg-version")),
+            ("Вывод видео".to_string(), get("current-vo")),
+            ("Декодер".to_string(), get("hwdec-current")),
+        ]
+    }
+
     /// Frames thrown away because the computer did not keep up (since the channel was opened).
     pub fn dropped_frames(&self) -> i64 {
         self.mpv.get_property("frame-drop-count").unwrap_or(0)

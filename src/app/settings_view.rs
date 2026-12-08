@@ -160,7 +160,8 @@ impl IptiviApp {
                             .child(div().flex_1().min_w_0().text_color(rgb(HINT)).child(what))
                     }),
                 )
-            });
+            })
+            .child(self.report_section(cx));
 
         let scroller = div()
             .flex_1()

@@ -111,6 +111,11 @@ Provider links often contain secret keys, so they are never written to the log (
 program never sends any telemetry. A damaged database is moved aside and a fresh one is created. See
 [SECURITY.md](SECURITY.md) and [SECURITY-AUDIT.md](SECURITY-AUDIT.md).
 
+**Something does not work?** Open *Settings → Help → Save problem report* ("Сохранить отчёт о проблеме"). The program writes one
+text file to your Documents folder: the last log lines, the version and a few facts about the system. Links, IP addresses,
+host names, passwords, keys, e-mails and the names of your lists and channels are cut out; nothing is sent anywhere.
+Open the file, look through it and attach it to a bug report.
+
 ## Architecture in short
 
 One binary (`src/`): `app.rs` and `src/app/*` — the GPUI interface; `player.rs` — libmpv in a child X11 window;

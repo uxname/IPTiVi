@@ -14,6 +14,7 @@ mod marquee;
 mod phone_view;
 mod playback;
 mod render;
+mod report_view;
 mod reserve_mode;
 mod scroll;
 mod state;
@@ -247,6 +248,10 @@ pub struct IptiviApp {
     last_net_check: std::time::Instant,
     /// A line in the settings screen: what went wrong or what is happening.
     settings_notice: Option<String>,
+    /// The problem report: written by a thread, picked up on the tick, shown in the settings.
+    report_slot: Arc<Mutex<Option<report_view::ReportResult>>>,
+    report_busy: Arc<AtomicBool>,
+    report_result: Option<report_view::ReportResult>,
     phone_setup: Option<crate::phone_setup::PhoneSetup>,
     phone_qr: Option<phone_view::QrGrid>,
     phone_error: Option<String>,

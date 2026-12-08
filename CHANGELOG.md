@@ -12,6 +12,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   ("Копим запас", "Start now" / Enter), then plays without freezes; the badge and the captions show how much is stored
   and whether it grows or melts. After an outage the stored part plays out and the stream is queued again.
 - `tools/measure/hls_throttle.py` and the `measure_reserve` test: a throttled local HLS live to measure buffering.
+- "Save problem report" button (Settings → Help): one text file with the last log lines and a few facts about the
+  system; links, addresses, passwords, keys, e-mails and names of lists and channels are cut out. Nothing is sent.
+- The log writer cuts addresses and keys out of every message it writes (network and mpv errors carry whole links).
 
 ## [0.1.2] - 2026-12-08
 
