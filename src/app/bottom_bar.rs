@@ -89,16 +89,21 @@ impl IptiviApp {
         };
         let zone_from = zone_from.min(scrubber_frac);
         let wall_clock = Local::now().format("%H:%M").to_string();
+        let reserve_badge = self.reserve_badge();
         let (mode_pill_label, mode_pill_bg) = if self.last_reconnecting {
-            ("НЕТ СВЯЗИ", rgb(0xDC2626))
+            ("НЕТ СВЯЗИ".to_string(), rgb(0xDC2626))
+        } else if self.last_buffering && self.reserve_filling {
+            ("КОПИМ".to_string(), rgb(0x0F766E))
         } else if self.last_buffering {
-            ("ЖДЁМ...", rgb(0xD97706))
+            ("ЖДЁМ...".to_string(), rgb(0xD97706))
         } else if self.is_playing_archive {
-            ("АРХИВ", rgb(0x059669))
+            ("АРХИВ".to_string(), rgb(0x059669))
         } else if self.paused {
-            ("ПАУЗА", rgb(0xD97706))
+            ("ПАУЗА".to_string(), rgb(0xD97706))
+        } else if let Some(b) = reserve_badge {
+            (b, rgb(0x0F766E))
         } else {
-            ("ЭФИР", rgb(0x0284C7))
+            ("ЭФИР".to_string(), rgb(0x0284C7))
         };
         let shift = selected.map(|c| (c.tvg_shift_hours as i64) * 3600).unwrap_or(0);
         let left_time_label = if let Some(w) = archive_wall {
@@ -661,6 +666,7 @@ impl IptiviApp {
                         .child(lbl),
                 )
             })
+            .when_some(self.reserve_bar_notice(cx), |d, notice| d.child(notice))
     }
 
     /// Text button of the status row under the timeline.

@@ -163,7 +163,9 @@ impl IptiviApp {
                 }
             }
             "enter" => {
-                if !self.channel_num_buf.is_empty() {
+                if self.reserve_filling {
+                    self.reserve_start_now();
+                } else if !self.channel_num_buf.is_empty() {
                     self.commit_channel_number();
                 } else if self.osd_visible {
                     self.osd_visible = false;
@@ -189,6 +191,7 @@ impl IptiviApp {
             }
             "i" => self.toggle_osd(),
             "m" => self.toggle_mute(),
+            "r" => self.reserve_toggle_temp(),
             "/" => {
                 self.focus_input(FocusedInput::Search);
             }

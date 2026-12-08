@@ -14,6 +14,7 @@ mod marquee;
 mod phone_view;
 mod playback;
 mod render;
+mod reserve_mode;
 mod scroll;
 mod state;
 pub(crate) use import::{MAX_M3U_BYTES, MAX_XMLTV_BYTES, open_location_reader};
@@ -137,6 +138,23 @@ pub struct IptiviApp {
     volume: i64,
     hwdec_mode: String,
     auto_refresh_hours: u32,
+    /// Reserve viewing (see `reserve.rs`, `app/reserve_mode.rs`): the saved choice, the one for this channel
+    /// only, and the state of the stream that is on screen.
+    reserve_minutes: u32,
+    reserve_temp: Option<u32>,
+    reserve_filling: bool,
+    reserve_fill_since: Option<std::time::Instant>,
+    reserve_samples: std::collections::VecDeque<(f64, f64)>,
+    reserve_trend: crate::reserve::Trend,
+    reserve_stalls: crate::reserve::StallWindow,
+    reserve_grace_until: std::time::Instant,
+    reserve_offer: bool,
+    reserve_declined: Option<(i64, std::time::Instant)>,
+    reserve_last_log: std::time::Instant,
+    reserve_epoch: std::time::Instant,
+    reserve_last_sec: u64,
+    /// Developer view `player-reserve`: a made-up reserve depth for looking at the screens.
+    reserve_dev_secs: Option<u64>,
     last_maintenance_ts: i64,
     last_cleanup_ts: i64,
     last_auto_refresh_try: i64,
@@ -656,6 +674,8 @@ impl IptiviApp {
         }
         self.last_buffering = false;
         self.last_reconnecting = false;
+        // The new engine knows nothing of a one-channel reserve: it ends here (the saved choice stays).
+        self.reserve_temp = None;
         if let Some(id) = self.selected_channel_id {
             self.tune_channel_by_id(id);
         }

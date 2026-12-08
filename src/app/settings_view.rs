@@ -129,6 +129,10 @@ impl IptiviApp {
                         ("Пробел", "пауза; во время паузы можно перемотать назад"),
                         ("F", "на весь экран и обратно"),
                         ("M", "выключить и включить звук"),
+                        (
+                            "R",
+                            "запас просмотра при плохом интернете: включить или выключить на этом канале",
+                        ),
                         ("+ и −", "громче и тише"),
                         ("G", "программа передач"),
                         ("S", "добавить текущий канал в избранное или убрать"),
@@ -177,6 +181,7 @@ impl IptiviApp {
             .child(self.render_catalogs_settings(cx))
             .when(form_shown, |d| d.child(self.render_catalog_form(cx)))
             .child(viewing)
+            .child(self.render_reserve_card(cx))
             .child(refresh)
             .child(self.render_home_settings(cx))
             .child(keys);

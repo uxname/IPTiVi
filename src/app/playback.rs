@@ -10,6 +10,9 @@ impl IptiviApp {
         {
             self.prev_channel_id = Some(old_id);
         }
+        // The reserve chosen for one channel ends with it (a re-tune of the same channel keeps it).
+        self.reserve_temp =
+            crate::reserve::temp_after_tune(self.reserve_temp, self.selected_channel_id == Some(channel_id));
         self.save_resume_now();
         self.cancel_archive_search();
         self.selected_channel_id = Some(channel_id);
@@ -27,6 +30,8 @@ impl IptiviApp {
         if let Ok(guard) = self.db.lock() {
             let _ = guard.save_setting("last_channel_id", &channel_id.to_string());
         }
+        self.reset_reserve_tracking();
+        self.sync_reserve_profile();
         if let Some(mpv) = &self.mpv {
             mpv.play_debounced(ch.url.clone());
             self.probe_live_anchor(&ch);
@@ -68,8 +73,8 @@ impl IptiviApp {
             self.paused_at_wall = Some(if self.is_playing_archive {
                 self.archive_wall_pos().unwrap_or(now)
             } else {
-                // The picture on screen is older than the clock by the live latency.
-                self.live_picture_wall(now)
+                // The picture on screen is older than the clock by the live latency (and the reserve).
+                self.live_picture_wall(now) - self.reserve_lag_secs()
             });
             self.paused = mpv.toggle_pause_timeshift();
             self.status_msg = "Пауза: можно перемотать назад".to_string();

@@ -25,6 +25,9 @@ impl IptiviApp {
                 true,
             );
         }
+        if let Some((text, warn)) = self.reserve_caption() {
+            return (text, warn);
+        }
         if self.paused
             && !self.is_playing_archive
             && !ch.has_archive()
@@ -102,7 +105,7 @@ impl IptiviApp {
             self.active_view == ActiveView::Player,
             self.osd_visible,
             self.paused,
-            self.last_reconnecting || self.slow_wait(),
+            self.last_reconnecting || self.slow_wait() || self.reserve_caption().is_some_and(|(_, low)| low),
         );
         let lines = if show { self.caption_lines() } else { Vec::new() };
         let (w, h) = (

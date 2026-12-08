@@ -299,10 +299,26 @@ impl IptiviApp {
         } else if ch.has_archive() {
             // Rewind from the picture on screen (paused: from the moment of the pause), not from
             // the clock: live is ~a minute behind it, so counting from the clock would jump FORWARD.
+            // With the reserve the picture is as far behind the live edge as the reserve is deep, and the
+            // recording on disk reaches back that far: rewind inside it first, ask the archive only beyond.
+            let in_reserve_range = self.reserve_active()
+                && self
+                    .mpv
+                    .as_ref()
+                    .and_then(|m| m.seekable_range())
+                    .is_some_and(|(start, _)| {
+                        self.mpv
+                            .as_ref()
+                            .is_some_and(|m| m.playback_progress().0 - start > secs as f64 + 1.0)
+                    });
+            if in_reserve_range {
+                self.seek_in_buffer(-(secs as f64), true);
+                return;
+            }
             let on_screen = if self.paused {
                 self.paused_at_wall
             } else {
-                Some(self.live_picture_wall(now))
+                Some(self.live_picture_wall(now) - self.reserve_lag_secs())
             };
             let base = seek_base(self.archive_target, now, on_screen);
             self.seek_to_wall(&ch, base - secs);
@@ -334,6 +350,7 @@ impl IptiviApp {
         };
         let before = m.playback_progress().0;
         m.seek_relative(delta as i64);
+        self.note_seek();
         if check_landing {
             self.seek_check = Some((before, -delta, std::time::Instant::now()));
         }

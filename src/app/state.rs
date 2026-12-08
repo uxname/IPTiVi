@@ -89,7 +89,7 @@ impl IptiviApp {
                 | Some("settings-form")
                 | Some("settings-form-long") => ActiveView::Settings,
                 Some("home") => ActiveView::Home,
-                Some("player" | "player-pause" | "player-full") => ActiveView::Player,
+                Some("player" | "player-pause" | "player-full" | "player-reserve") => ActiveView::Player,
                 _ if home_cfg.start_on_home => ActiveView::Home,
                 _ => ActiveView::Player,
             },
@@ -130,6 +130,20 @@ impl IptiviApp {
             volume: settings.volume as i64,
             hwdec_mode: settings.hwdec,
             auto_refresh_hours: settings.auto_refresh_hours,
+            reserve_minutes: settings.reserve_minutes,
+            reserve_temp: None,
+            reserve_filling: false,
+            reserve_fill_since: None,
+            reserve_samples: std::collections::VecDeque::new(),
+            reserve_trend: crate::reserve::Trend::Flat,
+            reserve_stalls: crate::reserve::StallWindow::default(),
+            reserve_grace_until: std::time::Instant::now(),
+            reserve_offer: false,
+            reserve_declined: None,
+            reserve_last_log: std::time::Instant::now(),
+            reserve_epoch: std::time::Instant::now(),
+            reserve_last_sec: 0,
+            reserve_dev_secs: None,
             last_maintenance_ts: now,
             last_cleanup_ts: now,
             last_auto_refresh_try: 0,
@@ -290,6 +304,24 @@ impl IptiviApp {
         } else if let Some(id) = app.selected_channel_id {
             app.tune_channel_by_id(id);
             // Developer views for looking at the picture: paused after a few seconds / full screen.
+            if init_view == Some("player-reserve") {
+                app.reserve_temp = Some(3);
+                app.reserve_dev_secs = Some(160);
+                match std::env::var("IPTIVI_RESERVE_STATE").as_deref() {
+                    Ok("fill") => {
+                        app.reserve_filling = true;
+                        app.reserve_fill_since = Some(std::time::Instant::now());
+                        app.reserve_dev_secs = Some(80);
+                    }
+                    Ok("offer") => {
+                        app.reserve_temp = None;
+                        app.reserve_dev_secs = None;
+                        app.reserve_offer = true;
+                    }
+                    _ => app.reserve_trend = crate::reserve::Trend::Up,
+                }
+                app.trigger_auto_osd(3600);
+            }
             if init_view == Some("player-pause") {
                 app.dev_pause_at = Some(std::time::Instant::now() + Duration::from_secs(8));
             }
@@ -393,6 +425,7 @@ impl IptiviApp {
                         }
                     }
 
+                    let reserve_changed = app.poll_reserve();
                     let playing_seekable = app.is_playing_archive
                         && app.mpv.as_ref().map(|m| m.playback_progress().1 > 1.0).unwrap_or(false);
                     if imported
@@ -405,6 +438,7 @@ impl IptiviApp {
                         || osd_changed
                         || num_committed
                         || stream_changed
+                        || reserve_changed
                         || playing_seekable
                         || ticks.is_multiple_of(20)
                     {
