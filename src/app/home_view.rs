@@ -753,19 +753,6 @@ impl IptiviApp {
         if self.watch_started.is_some() {
             buttons.push(self.bar_button("Вернуться к просмотру", Box::new(|t| t.leave_home()), cx));
         }
-        if !empty {
-            buttons.push(self.bar_button(
-                "Все каналы",
-                Box::new(|t| {
-                    t.active_view = ActiveView::Player;
-                    t.sidebar_visible = true;
-                    if let Some(id) = t.selected_channel_id {
-                        t.tune_channel_by_id(id);
-                    }
-                }),
-                cx,
-            ));
-        }
         buttons.push(self.bar_button(
             "Настройки",
             Box::new(|t| {

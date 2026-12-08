@@ -1,0 +1,91 @@
+//! Captions over the picture (like Apple TV titles): channel, what is on, and one calm line of
+//! news ("you are behind the live broadcast", "the pause can last 40 more minutes").
+//! Drawn by libmpv inside the video window, so they are visible in full screen too.
+
+use super::*;
+use crate::housekeeping::{PauseLeft, duration_words};
+use crate::player::CaptionLine;
+
+impl IptiviApp {
+    /// The second line: the first thing out of the list that applies.
+    fn caption_note(&self, ch: &Channel, next_p: Option<&EpgProgram>, now: i64) -> (String, bool) {
+        if let Some(h) = self.active_hint(now) {
+            return (h.to_string(), true);
+        }
+        if self.slow_wait() {
+            return ("Долго нет данных. Проверьте интернет или выберите другой канал".to_string(), true);
+        }
+        if self.paused
+            && !self.is_playing_archive
+            && !ch.has_archive()
+            && let Some(left) = self.mpv.as_ref().and_then(|m| m.pause_left())
+        {
+            let text = match left {
+                PauseLeft::Unknown => "Пауза: запись для продолжения идёт".to_string(),
+                PauseLeft::Secs(s) => format!("Пауза: можно стоять ещё около {}", duration_words(s)),
+                PauseLeft::Full => "Память паузы заполнена: после «Продолжить» запись дойдёт до конца, потом включится прямой эфир".to_string(),
+            };
+            return (text, matches!(left, PauseLeft::Full));
+        }
+        let lag = if self.is_playing_archive {
+            self.archive_wall_pos().map(|w| (self.live_picture_wall(now) - w).max(0))
+        } else if self.paused {
+            self.pause_started_ts.map(|t| (now - t).max(0))
+        } else {
+            None
+        };
+        if let Some(s) = lag {
+            return (crate::home::lag_sentence(s), true);
+        }
+        let shift = i64::from(ch.tvg_shift_hours) * 3600;
+        let next = next_p
+            .map(|p| format!("Далее в {}: {}", Self::format_hhmm(p.start_ts + shift), p.title))
+            .unwrap_or_default();
+        (next, false)
+    }
+
+    fn caption_lines(&self) -> Vec<CaptionLine> {
+        let Some(ch) = self.selected_channel_ref() else {
+            return Vec::new();
+        };
+        let (now_p, next_p, _) = self.current_and_next(ch);
+        let k = self.ui_k;
+        let size = |v: f32| (v * k).round() as u32;
+        let title = match (&self.archive_ctx, &now_p) {
+            (Some((_, p)), _) if self.is_playing_archive => format!("Запись: {}", p.title),
+            (_, Some(p)) => format!("Сейчас: {}", p.title),
+            _ => subtitle_fallback(&self.status_msg, &ch.group_title, &ch.name),
+        };
+        let (note, warn) = self.caption_note(ch, next_p, Self::now_ts());
+        let mut lines = vec![
+            CaptionLine { text: ch.name.clone(), size: size(20.0), color: "E1D5CB", bold: true },
+            CaptionLine { text: title, size: size(30.0), color: "FFFFFF", bold: true },
+        ];
+        if !note.is_empty() {
+            lines.push(CaptionLine { text: note, size: size(21.0), color: if warn { "24BFFB" } else { "E1D5CB" }, bold: false });
+        }
+        lines
+    }
+
+    /// Called on every draw: sends the captions to the player only when something changed.
+    pub(super) fn sync_captions(&mut self, window: &Window) {
+        let show = self.active_view == ActiveView::Player && (!self.fullscreen || self.osd_visible);
+        let lines = if show { self.caption_lines() } else { Vec::new() };
+        let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
+        let vw = (w - self.sidebar_px(w)).max(1.0).round() as u32;
+        let bar = self.bar_h();
+        // Full screen: the control bar covers the lower edge of the picture, the text stays above it.
+        let (vh, bottom) = if self.fullscreen { (h.round() as u32, bar.round() as u32) } else { ((h - bar).max(1.0).round() as u32, 0) };
+        let key = format!("{vw}x{vh}/{bottom}/{:.2}/{lines:?}", self.ui_k);
+        if key == self.caption_key {
+            return;
+        }
+        let Some(m) = &self.mpv else { return };
+        if lines.is_empty() {
+            m.hide_captions();
+        } else {
+            m.show_captions(vw, vh, bottom, self.ui_k, &lines);
+        }
+        self.caption_key = key;
+    }
+}

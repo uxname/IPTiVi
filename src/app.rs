@@ -1,10 +1,13 @@
 mod archive;
+mod captions;
 mod catalog_view;
 mod chrome;
 mod habits;
 mod home_view;
+mod marquee;
 mod phone_view;
 mod textfield;
+mod volume;
 use catalog_view::{HINT, big_btn, choice_btn, settings_card};
 
 /// Height of the player bar: timeline row + one row with the captions and the buttons.
@@ -101,6 +104,10 @@ pub struct IptiviApp {
     epg_offset_hours: i64,
     epg_scroll_handle: UniformListScrollHandle,
     channels_scroll_handle: UniformListScrollHandle,
+    /// The channel row under the pointer (its long lines run, see `marquee.rs`).
+    hover_channel: Option<i64>,
+    /// Developer view `player-pause`: press pause by itself at this moment.
+    dev_pause_at: Option<std::time::Instant>,
     inspected_epg: Option<(i64, String, EpgProgram, Option<String>)>,
     osd_visible: bool,
     osd_hide_at_ts: Option<i64>,
@@ -194,6 +201,8 @@ pub struct IptiviApp {
     /// The first-run hint was shown and closed.
     intro_seen: bool,
     cursor_hidden: bool,
+    /// What the captions over the picture looked like when last sent (see `captions.rs`).
+    caption_key: String,
     /// The window is in front (the pointer may be hidden only then).
     window_active: bool,
     /// The provider's server did not answer the last check: no internet.
@@ -307,6 +316,7 @@ impl IptiviApp {
                 Some("epg") => ActiveView::EpgGrid,
                 Some("settings") | Some("settings-all") | Some("settings-groups") | Some("settings-form") | Some("settings-form-long") => ActiveView::Settings,
                 Some("home") => ActiveView::Home,
+                Some("player" | "player-pause" | "player-full") => ActiveView::Player,
                 _ if home_cfg.start_on_home => ActiveView::Home,
                 _ => ActiveView::Player,
             },
@@ -331,6 +341,8 @@ impl IptiviApp {
             epg_offset_hours: 0,
             epg_scroll_handle: UniformListScrollHandle::new(),
             channels_scroll_handle: UniformListScrollHandle::new(),
+            hover_channel: None,
+            dev_pause_at: None,
             inspected_epg: None,
             osd_visible: false,
             osd_hide_at_ts: None,
@@ -401,6 +413,7 @@ impl IptiviApp {
             pending_delete_name: String::new(),
             intro_seen,
             cursor_hidden: false,
+            caption_key: String::new(),
             window_active: true,
             offline: false,
             net_probe: habits::new_probe(),
@@ -493,6 +506,14 @@ impl IptiviApp {
             app.rebuild_home();
         } else if let Some(id) = app.selected_channel_id {
             app.tune_channel_by_id(id);
+            // Developer views for looking at the picture: paused after a few seconds / full screen.
+            if init_view == Some("player-pause") {
+                app.dev_pause_at = Some(std::time::Instant::now() + Duration::from_secs(8));
+            }
+            if init_view == Some("player-full") {
+                window.toggle_fullscreen();
+                app.trigger_auto_osd(3600);
+            }
         }
 
         // Periodic background poll: only redraws UI when data changed or every 10s for EPG progress
@@ -517,6 +538,10 @@ impl IptiviApp {
                         }
                         _ => false,
                     };
+                    if app.dev_pause_at.is_some_and(|t| std::time::Instant::now() >= t) {
+                        app.dev_pause_at = None;
+                        app.toggle_pause();
+                    }
                     let net_changed = app.poll_net();
                     app.sync_cursor();
                     let archive_ready = app.poll_archive_ready();
@@ -544,9 +569,6 @@ impl IptiviApp {
                         if Self::now_ts() >= hide_ts {
                             app.osd_hide_at_ts = None;
                             app.osd_visible = false;
-                            if let Some(mpv) = &app.mpv {
-                                mpv.hide_mini_osd();
-                            }
                             osd_changed = true;
                         }
                     }
@@ -847,58 +869,9 @@ impl IptiviApp {
         (current, next, pct)
     }
 
-    fn osd_texts(&self, ch: &Channel) -> (String, String, String) {
-        let mode_or_status = if let Some(h) = self.active_hint(Self::now_ts()) {
-            h.to_string()
-        } else if self.offline {
-            "Нет интернета. Пробуем снова сами".to_string()
-        } else if self.last_reconnecting {
-            "Канал не отвечает, пробуем снова...".to_string()
-        } else if self.slow_wait() {
-            "Долго нет данных. Проверьте интернет или выберите другой канал".to_string()
-        } else if self.last_buffering {
-            "Ждём данные из интернета...".to_string()
-        } else if self.paused {
-            "Пауза (можно перемотать назад)".to_string()
-        } else if self.is_playing_archive {
-            "Запись из архива".to_string()
-        } else {
-            "Прямой эфир".to_string()
-        };
-        let (now_p, next_p, _) = self.current_and_next(ch);
-        let shift = (ch.tvg_shift_hours as i64) * 3600;
-        let now_line = match now_p {
-            Some(p) => format!(
-                "Сейчас {}–{}: {}",
-                Self::format_hhmm(p.start_ts + shift),
-                Self::format_hhmm(p.end_ts + shift),
-                p.title
-            ),
-            None => "Сейчас: Нет данных программы".to_string(),
-        };
-        let next_line = match next_p {
-            Some(p) => format!(
-                "Дальше в {}: {}",
-                Self::format_hhmm(p.start_ts + shift),
-                p.title
-            ),
-            None => String::new(),
-        };
-        (mode_or_status, now_line, next_line)
-    }
-
     fn trigger_auto_osd(&mut self, secs: i64) {
         self.osd_visible = true;
         self.osd_hide_at_ts = Some(Self::now_ts() + secs.max(1));
-        if let Some(mpv) = &self.mpv {
-            if let Some(ch) = self
-                .selected_channel_id
-                .and_then(|id| self.channels.iter().find(|c| c.id == id))
-            {
-                let (mode, now_line, next_line) = self.osd_texts(ch);
-                mpv.show_mini_osd(&ch.name, &mode, &now_line, &next_line);
-            }
-        }
     }
 
     fn commit_channel_number(&mut self) {
@@ -1130,12 +1103,8 @@ impl IptiviApp {
         self.search_query.clear();
         self.show_group_picker = false;
         self.sidebar_visible = true;
-        // A channel in a hidden group is not in "All": open its own group instead.
-        self.group_filter = if self.hidden_groups.contains(&ch.group_title) {
-            GroupFilter::Group(ch.group_title.clone())
-        } else {
-            GroupFilter::All
-        };
+        // There is no "all channels" list: the channel is shown in its own group.
+        self.group_filter = GroupFilter::Group(ch.group_title.clone());
         self.rebuild_filtered_cache();
         match self.cached_filtered.iter().position(|&i| self.channels[i].id == ch.id) {
             Some(idx) => {
@@ -1181,19 +1150,6 @@ impl IptiviApp {
     fn toggle_osd(&mut self) {
         self.osd_visible = !self.osd_visible;
         self.osd_hide_at_ts = None;
-        if let Some(mpv) = &self.mpv {
-            if self.osd_visible {
-                if let Some(ch) = self
-                    .selected_channel_id
-                    .and_then(|id| self.channels.iter().find(|c| c.id == id))
-                {
-                    let (mode, now_line, next_line) = self.osd_texts(ch);
-                    mpv.show_mini_osd(&ch.name, &mode, &now_line, &next_line);
-                }
-            } else {
-                mpv.hide_mini_osd();
-            }
-        }
     }
 
     fn start_import(&mut self) {
@@ -1487,6 +1443,7 @@ impl IptiviApp {
                         engine.toggle_mute();
                     }
                     self.mpv = Some(Arc::new(engine));
+                    self.caption_key.clear();
                 }
                 Err(e) => logger::log_error(&format!("libmpv re-init failed: {e}")),
             }
@@ -1772,9 +1729,6 @@ impl IptiviApp {
                 } else if self.osd_visible {
                     self.osd_visible = false;
                     self.osd_hide_at_ts = None;
-                    if let Some(mpv) = &self.mpv {
-                        mpv.hide_mini_osd();
-                    }
                 } else {
                     self.trigger_auto_osd(5);
                 }
@@ -1936,12 +1890,13 @@ impl Render for IptiviApp {
         self.window_active = window.is_window_active();
         self.sync_cursor();
         self.sync_video_bounds(window);
+        self.sync_captions(window);
 
         let selected_id = self.selected_channel_id;
         let selected_channel = selected_id
             .and_then(|id| self.channels.iter().find(|c| c.id == id));
 
-        let (now_prog, next_prog, prog_pct) = selected_channel
+        let (now_prog, _, prog_pct) = selected_channel
             .map(|ch| self.current_and_next(ch))
             .unwrap_or((None, None, 0));
 
@@ -2026,7 +1981,7 @@ impl Render for IptiviApp {
             )
             .when_some(
                 (!matches!(self.active_view, ActiveView::Home | ActiveView::Phone | ActiveView::Settings) && !(self.active_view == ActiveView::EpgGrid && self.epg_is_expanded()) && (!self.fullscreen || self.osd_visible)).then(|| {
-                    self.render_bottom_bar(selected_channel, now_prog, next_prog, prog_pct, win_w, cx)
+                    self.render_bottom_bar(selected_channel, now_prog, prog_pct, win_w, cx)
                         .into_any_element()
                 }),
                 |root, bar| {
@@ -2098,7 +2053,6 @@ impl IptiviApp {
 
         let is_fav_tab = self.group_filter == GroupFilter::Favorites && !self.show_group_picker;
         let is_groups_tab = self.show_group_picker || active_group_label.is_some();
-        let is_all_tab = self.group_filter == GroupFilter::All && !self.show_group_picker;
 
         div()
             .w(px(sidebar_w))
@@ -2110,7 +2064,7 @@ impl IptiviApp {
             .border_r_1()
             .border_color(rgb(0x1F2735))
             .child(
-                // Modern vertical navigation rail (Favorites -> Groups -> divider -> All)
+                // Modern vertical navigation rail (Favorites -> Groups -> Settings)
                 div()
                     .w(px(rail_w))
                     .h_full()
@@ -2150,24 +2104,6 @@ impl IptiviApp {
                         is_groups_tab,
                         cx.listener(|this, _, _, cx| {
                             this.show_group_picker = true;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .w(self.u(40.0))
-                            .h(px(1.0))
-                            .my_1()
-                            .bg(rgb(0x1F2735)),
-                    )
-                    .child(self.rail_tab(
-                        "Все",
-                        icons::ALL_TV,
-                        is_all_tab,
-                        cx.listener(|this, _, _, cx| {
-                            this.group_filter = GroupFilter::All;
-                            this.show_group_picker = false;
-                            this.rebuild_filtered_cache();
                             cx.notify();
                         }),
                     ))
@@ -2318,7 +2254,7 @@ impl IptiviApp {
                                     }),
                             ),
                     )
-                    .when_some(active_group_label, |d, gname| {
+                    .when_some(active_group_label.filter(|_| !self.show_group_picker), |d, gname| {
                         d.child(
                             div()
                                 .mx_3()
@@ -2466,6 +2402,9 @@ impl IptiviApp {
                     .into_any_element()
             } else {
                 let count = self.cached_filtered.len();
+                // Width left for the name and the programme (a little less than the real one: a line
+                // that is cut a bit late is better than one that rests with its tail under the edge).
+                let name_avail = (sidebar_w - rail_w - self.ui_k * (24.0 + 12.0 + if compact_list { 44.0 } else { 48.0 } + 20.0 + 44.0 + 48.0) - 12.0).max(60.0);
                 let ch_base = self.channels_scroll_handle.0.borrow().base_handle.clone();
                 // Room for the scroll buttons only when the list is longer than the column.
                 let needs_scroll = f32::from(ch_base.max_offset().y) > 4.0;
@@ -2479,7 +2418,7 @@ impl IptiviApp {
                         uniform_list(
                             "channels-scroll",
                             count,
-                            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
                                 range
                                     .map(|list_idx| {
                                         let idx = this.cached_filtered[list_idx];
@@ -2506,6 +2445,7 @@ impl IptiviApp {
                                         let k = this.ui_k;
                                         let logo_px = k * if compact_list { 44.0 } else { 48.0 };
                                         let has_archive = ch.has_archive();
+                                        let run = is_sel || this.hover_channel == Some(ch_id);
 
                                         // Same height for every row (uniform_list); the card is the row minus a gap.
                                         // One line for the name, one for the programme, a thin progress line.
@@ -2514,12 +2454,21 @@ impl IptiviApp {
                                             .pb_1p5()
                                             .child(
                                                 div()
+                                                    .id(("ch-row", ch_id as usize))
                                                     .relative()
                                                     .h_full()
                                                     .pl_2()
                                                     .pr_1()
                                                     .rounded_xl()
                                                     .cursor_pointer()
+                                                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                                        if *hovered {
+                                                            this.hover_channel = Some(ch_id);
+                                                        } else if this.hover_channel == Some(ch_id) {
+                                                            this.hover_channel = None;
+                                                        }
+                                                        cx.notify();
+                                                    }))
                                                     .bg(if is_sel {
                                                         rgb(0x1E3A5F)
                                                     } else {
@@ -2590,9 +2539,6 @@ impl IptiviApp {
                                                                         div()
                                                                             .flex_1()
                                                                             .min_w_0()
-                                                                            .overflow_hidden()
-                                                                            .whitespace_nowrap()
-                                                                            .text_ellipsis()
                                                                             .text_lg()
                                                                             .font_weight(gpui::FontWeight::BOLD)
                                                                             .text_color(if is_sel {
@@ -2600,7 +2546,16 @@ impl IptiviApp {
                                                                             } else {
                                                                                 rgb(0xF1F5F9)
                                                                             })
-                                                                            .child(ch.name.clone()),
+                                                                            .child(this.running_line(
+                                                                                window,
+                                                                                format!("rl-name-{ch_id}"),
+                                                                                ch.name.clone(),
+                                                                                name_avail,
+                                                                                18.0 * k,
+                                                                                true,
+                                                                                28.0 * k,
+                                                                                run,
+                                                                            )),
                                                                     )
                                                             )
                                                             .child(
@@ -2612,16 +2567,22 @@ impl IptiviApp {
                                                                         div()
                                                                             .flex_1()
                                                                             .min_w_0()
-                                                                            .whitespace_nowrap()
-                                                                            .text_ellipsis()
-                                                                            .overflow_hidden()
                                                                             .text_base()
                                                                             .text_color(if is_sel {
                                                                                 rgb(0xBAE6FD)
                                                                             } else {
                                                                                 rgb(CAPTION)
                                                                             })
-                                                                            .child(subtitle),
+                                                                            .child(this.running_line(
+                                                                                window,
+                                                                                format!("rl-sub-{ch_id}"),
+                                                                                subtitle,
+                                                                                name_avail - if has_archive { 62.0 * k } else { 0.0 },
+                                                                                16.0 * k,
+                                                                                false,
+                                                                                24.0 * k,
+                                                                                run,
+                                                                            )),
                                                                     )
                                                                     // Quiet mark: this channel keeps recordings to rewind.
                                                                     .when(has_archive, |d| {
@@ -3292,23 +3253,27 @@ impl IptiviApp {
                                                     .gap_3()
                                                     .on_mouse_down(
                                                         MouseButton::Left,
-                                                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                                        cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
                                                             this.inspected_epg = Some((
                                                                 ch_id,
                                                                 ch_name_clone.clone(),
                                                                 prog_clone.clone(),
                                                                 arch_url_0.clone(),
                                                             ));
-                                                            if ev.click_count == 2 {
-                                                                if arch_url_0.is_some() {
-                                                                    this.start_archive_by_id(ch_id, &prog_clone, 0);
-                                                                    this.epg_offset_hours = 0;
-                                                                    this.active_view = ActiveView::Player;
-                                                                } else if is_live {
-                                                                    this.tune_channel_by_id(ch_id);
-                                                                    this.epg_offset_hours = 0;
-                                                                    this.active_view = ActiveView::Player;
-                                                                }
+                                                            // The first click starts playback (no second click needed).
+                                                            let leave = this.epg_is_expanded();
+                                                            if arch_url_0.is_some() {
+                                                                this.start_archive_by_id(ch_id, &prog_clone, 0);
+                                                            } else if is_live {
+                                                                this.tune_channel_by_id(ch_id);
+                                                            } else if is_past {
+                                                                this.show_hint("У этой передачи нет записи в архиве");
+                                                            } else {
+                                                                this.show_hint("Эта передача ещё не началась");
+                                                            }
+                                                            if leave && (arch_url_0.is_some() || is_live) {
+                                                                this.epg_offset_hours = 0;
+                                                                this.active_view = ActiveView::Player;
                                                             }
                                                             cx.notify();
                                                         }),
@@ -3783,7 +3748,6 @@ impl IptiviApp {
         &self,
         selected: Option<&Channel>,
         now_p: Option<&EpgProgram>,
-        next_p: Option<&EpgProgram>,
         pct: u8,
         win_w: f32,
         cx: &mut Context<Self>,
@@ -3817,7 +3781,7 @@ impl IptiviApp {
         } else {
             None
         };
-        let can_seek_timeline = is_seekable || (has_arch && live_seek_prog.is_some());
+        let can_seek_timeline = is_seekable || live_seek_prog.is_some();
         // Right edge of what may be selected: archive of a programme still on air stops at "now".
         let seek_limit_frac = if is_seekable && self.archive_end_ts > now_wall_ts {
             ((now_wall_ts - archive_ps - 3) as f64 / dur_s).clamp(0.0, 1.0) as f32
@@ -3845,6 +3809,28 @@ impl IptiviApp {
             let s = (pct as f32 / 100.0).clamp(0.0, 1.0);
             (s, s)
         };
+        // Zones of the bar (fractions of the bar): [0, zone_from) the past that cannot be reached,
+        // [zone_from, scrubber) reachable past, [scrubber, zone_to] reachable "ahead" (the part
+        // of an archive up to "now", or what a pause has stored), the rest is the future.
+        let (zone_from, zone_to, live_p_dur) = if is_seekable {
+            (0.0, seek_limit_frac, dur_s)
+        } else if let Some(p) = now_p {
+            let p_dur = ((p.end_ts - p.start_ts).max(1)) as f64;
+            let from = if has_arch {
+                0.0
+            } else {
+                let back = self
+                    .mpv
+                    .as_ref()
+                    .and_then(|m| m.seekable_range())
+                    .map_or(0.0, |(st, _)| (pos_s - st).max(0.0));
+                (scrubber_frac as f64 - back / p_dur).max(0.0) as f32
+            };
+            (from, buf_frac.max(scrubber_frac), p_dur)
+        } else {
+            (0.0, scrubber_frac, 1.0)
+        };
+        let zone_from = zone_from.min(scrubber_frac);
         let wall_clock = Local::now().format("%H:%M").to_string();
         let (mode_pill_label, mode_pill_bg) = if self.last_reconnecting {
             ("НЕТ СВЯЗИ", rgb(0xDC2626))
@@ -3891,11 +3877,16 @@ impl IptiviApp {
                 let p_dur = (p_end - p_start).max(1);
                 let target_ts = p_start + (hf as f64 * p_dur as f64) as i64;
                 let delta_s = target_ts - now_wall_ts;
-                if delta_s > -5 {
-                    return Some("Ещё не показали".to_string());
-                }
                 if !has_arch {
-                    return Some("Архива нет".to_string());
+                    // Only what the buffer holds can be reached; the rest of the past has no archive.
+                    if hf < zone_from {
+                        return Some("Архива нет".to_string());
+                    }
+                    if hf > zone_to {
+                        return Some("Ещё не показали".to_string());
+                    }
+                } else if delta_s > -5 {
+                    return Some("Ещё не показали".to_string());
                 }
                 Some(format!(
                     "{} ({})",
@@ -3906,55 +3897,12 @@ impl IptiviApp {
                 None
             }
         });
-        let vol_label = if self.muted {
-            "0%".to_string()
-        } else {
-            format!("{}%", self.volume)
-        };
         let compact = win_w < 900.0;
-        let hide_info = win_w < 840.0;
         let can_return_live = self.is_playing_archive || self.paused;
         let (back_n, forward_n) = self.current_seek_amounts();
         let (can_back, can_forward) = (back_n.is_some(), forward_n.is_some());
         let _ = has_arch;
-        let hint_now = self.active_hint(now_wall_ts).map(|h| h.to_string());
-        // How far behind the live broadcast the picture is: for an archive it is the wall clock
-        // minus the moment being shown; while paused it is the amount already buffered.
-        let lag_secs: Option<i64> = if self.is_playing_archive {
-            // Behind what "live" itself shows (live is already ~a minute behind the clock).
-            archive_wall.map(|w| (self.live_picture_wall(now_wall_ts) - w).max(0))
-        } else if self.paused {
-            self.pause_started_ts.map(|t| (now_wall_ts - t).max(0))
-        } else {
-            None
-        };
         let selected_id = selected.map(|c| c.id);
-        // Two short lines: what is on now (or the recording) and what comes next / a warning.
-        // The channel name is added when the channel list is not on screen.
-        let name_prefix = match selected {
-            Some(c) if self.fullscreen || !self.sidebar_visible => format!("{}: ", c.name),
-            _ => String::new(),
-        };
-        let line_one = format!(
-            "{name_prefix}{}",
-            match (&self.archive_ctx, now_p) {
-                (Some((_, p)), _) if self.is_playing_archive => format!("Запись: {}", p.title),
-                (_, Some(p)) => format!("Сейчас: {}", p.title),
-                _ => match selected {
-                    Some(c) => subtitle_fallback(&self.status_msg, &c.group_title, &c.name),
-                    None => self.status_msg.clone(),
-                },
-            }
-        );
-        let slow_msg = self.slow_wait().then(|| "Долго нет данных. Проверьте интернет или выберите другой канал".to_string());
-        let line_two_warn = hint_now.is_some() || lag_secs.is_some() || slow_msg.is_some();
-        let line_two = hint_now
-            .clone()
-            .or(slow_msg)
-            .or_else(|| lag_secs.map(crate::home::lag_sentence))
-            .or_else(|| next_p.map(|p| format!("Далее в {}: {}", Self::format_hhmm(p.start_ts + shift), p.title)))
-            .unwrap_or_default();
-
         // Fixed geometry so cursor X maps 1:1 to timeline & floating tooltip
         // Left: px_4 (16) + badge (92) + gap_2 (8) + left_time (72) + gap_2 (8) = 196
         // Right: gap_2 (8) + right_time (122) + px_4 (16) = 146
@@ -4023,7 +3971,7 @@ impl IptiviApp {
                             .when(
                                 can_seek_timeline
                                     && self.hover_scrubber_frac.is_none_or(|hf| {
-                                        hf <= if is_seekable { seek_limit_frac } else { scrubber_frac }
+                                        hf >= zone_from && hf <= if is_seekable { seek_limit_frac } else if has_arch { scrubber_frac } else { zone_to }
                                     }),
                                 |d| d.cursor_pointer(),
                             )
@@ -4053,6 +4001,16 @@ impl IptiviApp {
                                             let target = archive_ps + (frac * dur_s) as i64;
                                             this.seek_to_wall(&ch, target);
                                         }
+                                    } else if live_seek_prog.is_some() && !has_arch {
+                                        // No archive: only the stored part (what the buffer holds) can be reached.
+                                        let f = frac as f32;
+                                        if f < zone_from {
+                                            this.show_hint("У этого канала нет архива: дальше назад перематывать нельзя");
+                                        } else if f > zone_to {
+                                            this.show_hint("Эта часть ещё не показана: вперёд перематывать нельзя");
+                                        } else if let Some(m) = &this.mpv {
+                                            m.seek_relative(((f - scrubber_frac) as f64 * live_p_dur) as i64);
+                                        }
                                     } else if let Some((ref prog, ref ch)) = live_seek_prog {
                                         let shift = (ch.tvg_shift_hours as i64) * 3600;
                                         let p_start = prog.start_ts + shift;
@@ -4076,37 +4034,51 @@ impl IptiviApp {
                                     .h(self.u(8.0))
                                     .w_full()
                                     .rounded_full()
-                                    .bg(rgb(0x1E293B))
-                                    .when(buf_frac > scrubber_frac, |d| {
+                                    // The future: the darkest part of the track.
+                                    .bg(rgb(0x182030))
+                                    .overflow_hidden()
+                                    // The past that cannot be reached: muted red, clearly darker than the blue.
+                                    .when(zone_from > 0.0, |d| {
                                         d.child(
                                             div()
                                                 .absolute()
                                                 .top_0()
                                                 .bottom_0()
                                                 .left_0()
-                                                .w(relative(buf_frac))
-                                                .rounded_full()
-                                                .bg(if self.last_buffering {
-                                                    rgb(0xB45309)
-                                                } else {
-                                                    rgb(0x64748B)
-                                                }),
+                                                .w(relative(zone_from))
+                                                .bg(rgb(0x7F3B46)),
                                         )
                                     })
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .h_full()
-                                            .w(relative(scrubber_frac))
-                                            .rounded_full()
-                                            .bg(if self.last_buffering {
-                                                rgb(0xF59E0B)
-                                            } else if is_seekable {
-                                                rgb(0x10B981)
-                                            } else {
-                                                rgb(0x38BDF8)
-                                            }),
-                                    ),
+                                    // Reachable and still ahead of the thumb: dim.
+                                    .when(zone_to > scrubber_frac, |d| {
+                                        d.child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .bottom_0()
+                                                .left(relative(scrubber_frac))
+                                                .w(relative(zone_to - scrubber_frac))
+                                                .bg(if self.last_buffering { rgb(0x92580B) } else { rgb(0x4B6A86) }),
+                                        )
+                                    })
+                                    // Reachable and behind the thumb: bright.
+                                    .when(scrubber_frac > zone_from, |d| {
+                                        d.child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .bottom_0()
+                                                .left(relative(zone_from))
+                                                .w(relative(scrubber_frac - zone_from))
+                                                .bg(if self.last_buffering {
+                                                    rgb(0xF59E0B)
+                                                } else if is_seekable {
+                                                    rgb(0x34D399)
+                                                } else {
+                                                    rgb(0x38BDF8)
+                                                }),
+                                        )
+                                    }),
                             )
                             .child(
                                 // Seek/playback thumb right on the shared timeline
@@ -4161,45 +4133,8 @@ impl IptiviApp {
                     .px_4()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .justify_center()
                     .gap_4()
-                    .when(!hide_info, |d| {
-                        d.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_lg()
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(if self.is_playing_archive {
-                                            rgb(0x34D399)
-                                        } else {
-                                            rgb(0xF8FAFC)
-                                        })
-                                        .child(line_one),
-                                )
-                                .child(
-                                    div()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .text_base()
-                                        .text_color(if line_two_warn {
-                                            rgb(0xFBBF24)
-                                        } else {
-                                            rgb(CAPTION)
-                                        })
-                                        .child(line_two),
-                                ),
-                        )
-                    })
                     .child(
                         div()
                             .flex_shrink_0()
@@ -4322,40 +4257,7 @@ impl IptiviApp {
                                         ))
                                     }),
                             )
-                            .child(
-                                // Volume: click = sound off / on
-                                div()
-                                    .h(self.u(46.0))
-                                    .px_3()
-                                    .rounded_full()
-                                    .bg(if self.muted { rgb(0x7F1D1D) } else { rgb(0x161E2E) })
-                                    .hover(|s| s.bg(rgb(0x273244)))
-                                    .border_1()
-                                    .border_color(rgb(0x232E42))
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|t, _, _, cx| {
-                                            t.toggle_mute();
-                                            cx.notify();
-                                        }),
-                                    )
-                                    .child(
-                                        svg()
-                                            .data(if self.muted { icons::VOL_MUTE } else { icons::VOL_HIGH })
-                                            .size(self.u(18.0))
-                                            .text_color(if self.muted { rgb(0xFCA5A5) } else { rgb(0x38BDF8) }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_base()
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .child(vol_label),
-                                    ),
-                            )
+                            .child(self.volume_control(win_w / self.ui_k >= 1200.0, cx))
                             .when(selected.is_some(), |d| {
                                 // Star: gold when the channel is in the favourites; the word only in a wide window.
                                 let fav = selected.map(|c| c.is_favorite).unwrap_or(false);

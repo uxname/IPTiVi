@@ -191,6 +191,9 @@ fn main() {
                 "settings-groups" => Some("settings-groups"),
                 "settings-form" => Some("settings-form"),
                 "settings-form-long" => Some("settings-form-long"),
+                "player" => Some("player"),
+                "player-pause" => Some("player-pause"),
+                "player-full" => Some("player-full"),
                 _ => None,
             };
             i += 2;

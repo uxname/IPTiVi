@@ -83,8 +83,10 @@ impl IptiviApp {
             }
             self.channels = guard.load_channels(self.active_catalog).unwrap_or_default();
         }
-        self.group_filter = GroupFilter::All;
-        self.show_group_picker = false;
+        // No "all channels" list: favorites if there are any, otherwise the choice of a group.
+        let has_favorites = self.channels.iter().any(|c| c.is_favorite);
+        self.group_filter = if has_favorites { GroupFilter::Favorites } else { GroupFilter::All };
+        self.show_group_picker = !has_favorites;
         self.rebuild_all_caches();
         self.refresh_epg_window();
     }

@@ -209,6 +209,15 @@ fn sleep_while_current(secs: u64, current: &AtomicU64, generation: u64) -> bool 
     current.load(Ordering::SeqCst) == generation
 }
 
+/// One line of the captions over the picture. `color` is ASS BGR hex ("F8FAFC" ...).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaptionLine {
+    pub text: String,
+    pub size: u32,
+    pub color: &'static str,
+    pub bold: bool,
+}
+
 /// Snapshot of playback state exposed to the UI.
 #[derive(Debug, Clone, Default)]
 pub struct PlaybackState {
@@ -231,6 +240,8 @@ pub struct MpvEngine {
     timeshift_max_mb: u32,
     /// Normal (forward, back) buffer sizes, restored after a pause.
     normal_buffers: (&'static str, &'static str),
+    /// Size limit of the pause buffer in bytes (0 = not paused).
+    pause_cap_bytes: Arc<AtomicU64>,
 }
 
 impl MpvEngine {
@@ -315,6 +326,7 @@ impl MpvEngine {
             is_reconnecting: Arc::new(AtomicBool::new(false)),
             timeshift_max_mb,
             normal_buffers: (fwd, back),
+            pause_cap_bytes: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -412,16 +424,35 @@ impl MpvEngine {
         if next_paused {
             // While paused keep reading the live stream into the disk buffer, far beyond the
             // small live buffer, so a pause of several minutes can be continued without a gap.
-            let max_bytes = format!("{}MiB", self.timeshift_max_mb.max(32));
-            let _ = self.mpv.set_property("demuxer-max-bytes", max_bytes.as_str());
-            let _ = self.mpv.set_property("demuxer-max-back-bytes", max_bytes.as_str());
+            // As much as the free disk space allows (see `pause_cap_mb`), so that a pause of
+            // an hour or two can be continued from the same moment.
+            let cap_mb = crate::housekeeping::pause_cap_mb(
+                self.timeshift_max_mb,
+                crate::housekeeping::free_bytes(&crate::housekeeping::timeshift_dir()),
+            );
+            self.pause_cap_bytes.store(u64::from(cap_mb) * 1024 * 1024, Ordering::SeqCst);
             let _ = self.mpv.set_property("cache-on-disk", "yes");
+            let _ = self.mpv.set_property("demuxer-max-bytes", format!("{cap_mb}MiB").as_str());
+            let _ = self.mpv.set_property("demuxer-max-back-bytes", format!("{}MiB", cap_mb / 2).as_str());
         } else {
+            self.pause_cap_bytes.store(0, Ordering::SeqCst);
             let _ = self.mpv.set_property("demuxer-max-bytes", self.normal_buffers.0);
             let _ = self.mpv.set_property("demuxer-max-back-bytes", self.normal_buffers.1);
         }
         let _ = self.mpv.set_property("pause", next_paused);
         next_paused
+    }
+
+    /// While paused: how long the pause can still last (None when not paused).
+    pub fn pause_left(&self) -> Option<crate::housekeeping::PauseLeft> {
+        let cap = self.pause_cap_bytes.load(Ordering::SeqCst);
+        if cap == 0 {
+            return None;
+        }
+        let json: String = self.mpv.get_property("demuxer-cache-state").ok()?;
+        let used = parse_forward_bytes(&json)?;
+        let secs: f64 = self.mpv.get_property("demuxer-cache-duration").unwrap_or(0.0);
+        Some(crate::housekeeping::pause_left(cap, used, secs))
     }
 
     pub fn seek_relative(&self, seconds: i64) {
@@ -505,41 +536,66 @@ impl MpvEngine {
         let _ = self.mpv.command("stop", &[]);
     }
 
-    /// Renders a clean, readable ASS mini-OSD overlay directly inside `libmpv`
-    /// with channel name, mode/status badge, and real clock times for now/next shows.
-    pub fn show_mini_osd(
-        &self,
-        channel_name: &str,
-        mode_or_status: &str,
-        now_line: &str,
-        next_line: &str,
-    ) {
-        let next_ass = if next_line.is_empty() {
-            String::new()
-        } else {
-            format!("\\N{{\\fs28\\b0\\c&HCBD5E1&}}{}", escape_ass(next_line))
+    /// Captions over the picture (like Apple TV titles): a soft dark gradient at the bottom and
+    /// up to three lines of text on it. The canvas is the video window in logical pixels, so one
+    /// unit is one interface pixel and nothing is stretched. `bottom` keeps the text above the
+    /// control bar when the bar is drawn over the picture (full screen).
+    pub fn show_captions(&self, w: u32, h: u32, bottom: u32, k: f32, lines: &[CaptionLine]) {
+        let (wf, hf) = (w.max(1) as f32, h.max(1) as f32);
+        let line_h: f32 = lines.iter().map(|l| l.size as f32 * 1.25).sum();
+        // Gradient: 28 strips from the bottom edge up, fading out smoothly (ease-out curve).
+        let grad_h = (line_h + bottom as f32 + 60.0).min(hf * 0.5).max(hf * 0.22);
+        let n = 28;
+        let top = hf - grad_h;
+        let mut ass = format!("{{\\an7\\pos(0,{top:.0})\\bord0\\shad0\\1c&H000000&\\p1}}");
+        for i in 0..n {
+            let t = i as f32 / n as f32; // 0 = top of the gradient, 1 = bottom edge
+            let opacity = 0.72 * t * t * (3.0 - 2.0 * t);
+            let alpha = ((1.0 - opacity) * 255.0).round() as u32;
+            let (y0, y1) = (grad_h * t, grad_h * (i + 1) as f32 / n as f32);
+            let (y0, y1) = (y0.round(), y1.round());
+            ass.push_str(&format!(
+                "{{\\1a&H{alpha:02X}&}}m 0 {y0:.0} l {w} {y0:.0} l {w} {y1:.0} l 0 {y1:.0} ",
+            ));
+        }
+        ass.push_str("{\\p0}");
+        let size = |id: &str, data: &str| {
+            let _ = self
+                .mpv
+                .command("osd-overlay", &[id, "ass-events", data, w.to_string().as_str(), h.to_string().as_str()]);
         };
-        let status_color = if mode_or_status.contains("Нет связи") {
-            "6666FF" // soft red in ASS BGR
-        } else if mode_or_status.contains("Ждём") || mode_or_status.contains("Пауза") {
-            "4DD3FC" // amber in ASS BGR
-        } else if mode_or_status.contains("Запись") || mode_or_status.contains("архив") {
-            "99D334" // emerald in ASS BGR
-        } else {
-            "F8BD38" // sky-blue in ASS BGR
-        };
-        let ass = format!(
-            // Top-left: the control bar of the full-screen mode covers the bottom of the picture.
-            "{{\\an7\\pos(40,36)\\fs44\\b1\\c&HFFFFFF&\\3c&H090D14&\\bord3\\shad1}}{}   \
-             {{\\fs30\\b1\\c&H{status_color}&}}• {}\\N\
-             {{\\fs32\\b0\\c&HF8BD38&}}{}{}",
-            escape_ass(channel_name),
-            escape_ass(mode_or_status),
-            escape_ass(now_line),
-            next_ass,
+        size("3", &ass);
+        // Text lines, bottom-left; each line is cut so that it does not run off the canvas.
+        let left = 32.0 * k;
+        let mut text = String::new();
+        for (i, l) in lines.iter().enumerate() {
+            let max_chars = (((wf - 2.0 * left) / (l.size as f32 * 0.47)) as usize).max(8);
+            let mut t: String = l.text.chars().take(max_chars).collect();
+            if l.text.chars().count() > max_chars {
+                t.pop();
+                t.push('…');
+            }
+            if i > 0 {
+                text.push_str("\\N");
+            }
+            text.push_str(&format!(
+                "{{\\fs{}\\b{}\\c&H{}&}}{}",
+                l.size,
+                u8::from(l.bold),
+                l.color,
+                escape_ass(&t)
+            ));
+        }
+        let y = hf - bottom as f32 - 22.0 * k;
+        size(
+            "4",
+            &format!("{{\\an1\\pos({left:.0},{y:.0})\\q2\\bord2\\3c&H000000&\\3a&H90&\\shad1\\4c&H000000&\\4a&H70&}}{text}"),
         );
-        // A fixed 1280x720 canvas: the text keeps its size on a 4K screen too.
-        let _ = self.mpv.command("osd-overlay", &["1", "ass-events", ass.as_str(), "1280", "720"]);
+    }
+
+    pub fn hide_captions(&self) {
+        let _ = self.mpv.command("osd-overlay", &["3", "none", ""]);
+        let _ = self.mpv.command("osd-overlay", &["4", "none", ""]);
     }
 
     /// Big clock in the middle of the picture (shown for a few seconds after a rewind).
@@ -555,10 +611,6 @@ impl MpvEngine {
 
     pub fn hide_big_time(&self) {
         let _ = self.mpv.command("osd-overlay", &["2", "none", ""]);
-    }
-
-    pub fn hide_mini_osd(&self) {
-        let _ = self.mpv.command("osd-overlay", &["1", "none", ""]);
     }
 
     pub fn snapshot(&self) -> PlaybackState {
@@ -583,6 +635,12 @@ fn escape_ass(s: &str) -> String {
         .replace('\\', "\\\u{200B}")
         .replace('{', "\\{")
         .replace('}', "\\}")
+}
+
+/// Bytes read ahead of the playing position (`fw-bytes`), from mpv's `demuxer-cache-state`.
+fn parse_forward_bytes(json: &str) -> Option<u64> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    v.get("fw-bytes")?.as_u64()
 }
 
 /// The seekable range that contains `pos` (else the first one), from mpv's `demuxer-cache-state`.
@@ -614,6 +672,12 @@ mod tests {
         assert_eq!(parse_seekable(two, 30.0), Some((0.0, 10.0))); // none contains it: the first
         assert_eq!(parse_seekable(r#"{"seekable-ranges":[]}"#, 1.0), None);
         assert_eq!(parse_seekable("not json", 1.0), None);
+    }
+
+    #[test]
+    fn forward_bytes_are_read_from_cache_state() {
+        assert_eq!(super::parse_forward_bytes(r#"{"fw-bytes":1234,"total-bytes":5}"#), Some(1234));
+        assert_eq!(super::parse_forward_bytes("{}"), None);
     }
 
     #[test]

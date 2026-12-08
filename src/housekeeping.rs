@@ -56,6 +56,69 @@ pub fn needs_compaction(page_count: i64, free_pages: i64, page_size: i64) -> boo
     page_count > 0 && free_pages * 2 > page_count && free_pages.saturating_mul(page_size) > MIN_WASTE_BYTES
 }
 
+/// Free bytes on the disk that holds `dir` (or its nearest existing parent). None when unknown.
+pub fn free_bytes(dir: &Path) -> Option<u64> {
+    let mut p = dir;
+    while !p.exists() {
+        p = p.parent()?;
+    }
+    let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0).then(|| st.f_bavail as u64 * st.f_frsize as u64)
+}
+
+/// Disk space the pause buffer may use at most (MiB): never below what the settings gave, as much as
+/// the disk allows (it always keeps 2 GiB free, and the buffer plus its back part, 1.5x, must fit
+/// into the rest), and never above 4 GiB. A nearly full disk gets a small buffer.
+pub fn pause_cap_mb(configured_mb: u32, free_bytes: Option<u64>) -> u32 {
+    const RESERVE_MB: u64 = 2048;
+    const CEILING_MB: u64 = 4096;
+    let configured = u64::from(configured_mb.max(32));
+    let Some(free) = free_bytes else { return configured as u32 };
+    let free_mb = free / (1024 * 1024);
+    let room = free_mb.saturating_sub(RESERVE_MB) * 2 / 3;
+    if room < 128 {
+        return configured.min(free_mb / 8).max(32) as u32;
+    }
+    room.min(CEILING_MB).max(configured.min(room)) as u32
+}
+
+/// What the pause buffer can still take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PauseLeft {
+    /// Not enough data yet to tell.
+    Unknown,
+    /// About this many more seconds.
+    Secs(u64),
+    /// Full: mpv stopped reading.
+    Full,
+}
+
+/// How long the pause can still last: `used` bytes were stored in `secs` seconds of the stream.
+pub fn pause_left(cap_bytes: u64, used_bytes: u64, secs: f64) -> PauseLeft {
+    if cap_bytes > 0 && used_bytes.saturating_mul(100) >= cap_bytes * 98 {
+        return PauseLeft::Full;
+    }
+    if secs < 3.0 || used_bytes == 0 {
+        return PauseLeft::Unknown;
+    }
+    let rate = used_bytes as f64 / secs;
+    PauseLeft::Secs(((cap_bytes - used_bytes) as f64 / rate) as u64)
+}
+
+/// "7 мин", "2 ч 15 мин": rounded to whole minutes (to 5 minutes from an hour on).
+pub fn duration_words(secs: u64) -> String {
+    let m = secs.div_ceil(60).max(1);
+    if m < 60 {
+        return format!("{m} мин");
+    }
+    let m = m.div_ceil(5) * 5;
+    match (m / 60, m % 60) {
+        (h, 0) => format!("{h} ч"),
+        (h, r) => format!("{h} ч {r} мин"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +160,33 @@ mod tests {
         assert!(!needs_compaction(300 * mb, 160 * mb, 4096)); // more than half, but only 160 MB
         assert!(needs_compaction(600 * mb, 400 * mb, 4096));
         assert!(!needs_compaction(0, 0, 4096));
+    }
+
+    #[test]
+    fn pause_buffer_follows_the_free_space() {
+        let gb = 1024u64 * 1024 * 1024;
+        assert_eq!(pause_cap_mb(256, Some(100 * gb)), 4096); // lots of room: the ceiling
+        assert_eq!(pause_cap_mb(256, Some(5 * gb)), 2048); // (5-2) GiB * 2/3
+        assert_eq!(pause_cap_mb(256, Some(2 * gb + 100 * 1024 * 1024)), 256.min(2148 / 8)); // almost full: small
+        assert!(pause_cap_mb(256, Some(gb)) <= 128);
+        assert_eq!(pause_cap_mb(256, None), 256);
+    }
+
+    #[test]
+    fn pause_time_left_is_estimated_from_the_fill_rate() {
+        let mb = 1024 * 1024;
+        assert_eq!(pause_left(100 * mb, 0, 0.0), PauseLeft::Unknown);
+        assert_eq!(pause_left(100 * mb, 5 * mb, 2.0), PauseLeft::Unknown); // too early
+        // 10 MB in 10 s = 1 MB/s; 90 MB are left: 90 s
+        assert_eq!(pause_left(100 * mb, 10 * mb, 10.0), PauseLeft::Secs(90));
+        assert_eq!(pause_left(100 * mb, 99 * mb, 99.0), PauseLeft::Full);
+    }
+
+    #[test]
+    fn durations_are_said_in_plain_words() {
+        assert_eq!(duration_words(20), "1 мин");
+        assert_eq!(duration_words(600), "10 мин");
+        assert_eq!(duration_words(3600), "1 ч");
+        assert_eq!(duration_words(3600 + 14 * 60), "1 ч 15 мин");
     }
 }
