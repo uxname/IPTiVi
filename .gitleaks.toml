@@ -1,0 +1,10 @@
+# Test fixtures with made-up secrets (the redaction tests must contain "secrets" to prove they are cut out).
+title = "IPTiVi gitleaks config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "made-up values in the redaction tests"
+paths = ['''src/report\.rs''']
+regexes = ['''hunter2''', '''abcDEF123456''']
