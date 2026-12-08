@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed
+- "Open folder" after saving the problem report did nothing in the AppImage: the file manager was started with the
+  AppImage's library path and failed silently. Programs we start now get the environment from before `AppRun`
+  (`src/extproc.rs`), several openers are tried, and the card says "Папка открыта" or shows the path to open by hand.
+
+### Changed
+- Channel search looks through the whole catalog, not only the open group or the favorites, and shows the matches
+  in two sections ("В избранном", "Все каналы"), like the search in Apple TV. "Только в: …" narrows it to the open
+  group; Esc clears the query; "ё" and "е" are the same letter; an empty result offers "Сбросить поиск".
+
 ## [0.2.0] - 2026-12-08
 
 ### Added

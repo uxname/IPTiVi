@@ -42,7 +42,14 @@ use crate::logger;
 use crate::logos::{LogoCache, default_cache_dir};
 use crate::models::{Channel, EpgProgram, PlaylistSource};
 use crate::player::{MpvEngine, X11VideoSurface};
-use crate::search::{GroupFilter, extract_groups, filter_channel_indices};
+use crate::search::{GroupFilter, extract_groups, filter_channel_indices, search_everywhere};
+
+/// One row of the channel list: a section title ("В избранном · 2") or a channel (position in `cached_filtered`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListRow {
+    Header(&'static str, usize),
+    Channel(usize),
+}
 use crate::textedit;
 use chrono::{DateTime, Local, Utc};
 use flate2::read::GzDecoder;
@@ -91,6 +98,10 @@ pub struct IptiviApp {
     cached_initials: Vec<String>,
     cached_groups: Vec<(String, usize)>,
     cached_filtered: Vec<usize>,
+    /// What the channel list draws: section titles and positions in `cached_filtered`.
+    cached_rows: Vec<ListRow>,
+    /// A typed query searches the whole catalog (true) or only the open group / favorites (false).
+    search_everywhere: bool,
     sources: Vec<PlaylistSource>,
     hidden_groups: HashSet<String>,
     group_filter: GroupFilter,
@@ -415,13 +426,43 @@ impl IptiviApp {
         self.rebuild_filtered_cache();
     }
 
+    /// A query on the channel list searches the whole catalog (favorites first, then the rest), like the
+    /// search in Apple TV; "only here" limits it to the open group or the favorites.
+    fn search_in_sections(&self) -> bool {
+        !self.search_query.trim().is_empty() && self.search_everywhere && !self.show_group_picker
+    }
+
     fn rebuild_filtered_cache(&mut self) {
-        self.cached_filtered = filter_channel_indices(
-            &self.channels,
-            &self.hidden_groups,
-            &self.group_filter,
-            &self.search_query,
-        );
+        self.cached_rows.clear();
+        if self.search_in_sections() {
+            let (found, favs) = search_everywhere(&self.channels, &self.hidden_groups, &self.search_query);
+            if favs > 0 {
+                self.cached_rows.push(ListRow::Header("В избранном", favs));
+            }
+            self.cached_rows.extend((0..favs).map(ListRow::Channel));
+            if found.len() > favs {
+                self.cached_rows.push(ListRow::Header("Все каналы", found.len() - favs));
+            }
+            self.cached_rows.extend((favs..found.len()).map(ListRow::Channel));
+            self.cached_filtered = found;
+        } else {
+            self.cached_filtered = filter_channel_indices(
+                &self.channels,
+                &self.hidden_groups,
+                &self.group_filter,
+                &self.search_query,
+            );
+            self.cached_rows
+                .extend((0..self.cached_filtered.len()).map(ListRow::Channel));
+        }
+    }
+
+    /// The row of the list that shows position `list_idx` of `cached_filtered` (section titles are rows too).
+    fn row_of(&self, list_idx: usize) -> usize {
+        self.cached_rows
+            .iter()
+            .position(|r| *r == ListRow::Channel(list_idx))
+            .unwrap_or(list_idx)
     }
 
     fn refresh_epg_window(&mut self) {
@@ -602,7 +643,8 @@ impl IptiviApp {
         self.rebuild_filtered_cache();
         match self.cached_filtered.iter().position(|&i| self.channels[i].id == ch.id) {
             Some(idx) => {
-                self.channels_scroll_handle.scroll_to_item(idx, ScrollStrategy::Center);
+                self.channels_scroll_handle
+                    .scroll_to_item(self.row_of(idx), ScrollStrategy::Center);
                 self.show_hint(&format!("Канал «{}» найден в списке слева", ch.name));
             }
             None => self.show_hint("Этого канала нет в открытом каталоге"),

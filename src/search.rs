@@ -9,6 +9,34 @@ pub enum GroupFilter {
     Group(String),
 }
 
+/// Lower case, "ё" = "е": the way names and queries are compared.
+fn fold(s: &str) -> String {
+    s.to_lowercase().replace('ё', "е")
+}
+
+/// Search over the whole catalog, in the Apple TV way: the favorites that match come first, then the other
+/// channels that match (no repeats). Channels of hidden groups are skipped unless they are favorites.
+/// Returns the indices into `channels` and how many of them (from the start) are favorites.
+pub fn search_everywhere(channels: &[Channel], hidden_groups: &HashSet<String>, query: &str) -> (Vec<usize>, usize) {
+    let tokens: Vec<String> = query.split_whitespace().map(fold).collect();
+    let mut favs = Vec::new();
+    let mut rest = Vec::new();
+    for (i, ch) in channels.iter().enumerate() {
+        if !ch.is_favorite && hidden_groups.contains(&ch.group_title) {
+            continue;
+        }
+        let name = fold(&ch.name);
+        let group = fold(&ch.group_title);
+        if !tokens.iter().all(|t| name.contains(t) || group.contains(t)) {
+            continue;
+        }
+        if ch.is_favorite { favs.push(i) } else { rest.push(i) }
+    }
+    let n = favs.len();
+    favs.extend(rest);
+    (favs, n)
+}
+
 /// Returns indices into `channels` matching the filter and search query (< 5ms for 10k channels).
 pub fn filter_channel_indices(
     channels: &[Channel],
@@ -16,7 +44,7 @@ pub fn filter_channel_indices(
     group_filter: &GroupFilter,
     query: &str,
 ) -> Vec<usize> {
-    let tokens: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
+    let tokens: Vec<String> = query.split_whitespace().map(fold).collect();
 
     channels
         .iter()
@@ -44,8 +72,8 @@ pub fn filter_channel_indices(
                 return true;
             }
 
-            let name_lower = ch.name.to_lowercase();
-            let group_lower = ch.group_title.to_lowercase();
+            let name_lower = fold(&ch.name);
+            let group_lower = fold(&ch.group_title);
             tokens
                 .iter()
                 .all(|tok| name_lower.contains(tok) || group_lower.contains(tok))
@@ -160,6 +188,38 @@ mod tests {
     }
 
     #[test]
+    fn search_everywhere_puts_favorites_first_without_repeats() {
+        let chs = vec![
+            make_channel(1, "Спорт Плюс", "Спорт", false),
+            make_channel(2, "Матч Спорт", "Спорт", true),
+            make_channel(3, "Кино", "Кино", true),
+            make_channel(4, "Все о спорте", "Разное", false),
+        ];
+        let (idx, favs) = search_everywhere(&chs, &HashSet::new(), "спорт");
+        let ids: Vec<i64> = idx.iter().map(|&i| chs[i].id).collect();
+        assert_eq!(ids, vec![2, 1, 4]); // favorite first, the others in list order, no repeats
+        assert_eq!(favs, 1);
+        let (none, n) = search_everywhere(&chs, &HashSet::new(), "нет такого");
+        assert!(none.is_empty() && n == 0);
+    }
+
+    #[test]
+    fn search_everywhere_ignores_case_and_yo_and_hidden_groups() {
+        let chs = vec![
+            make_channel(1, "Ёлка ТВ", "Детям", false),
+            make_channel(2, "Скрытый", "Скрыто", false),
+            make_channel(3, "Скрытый любимый", "Скрыто", true),
+        ];
+        let hidden: HashSet<String> = ["Скрыто".to_string()].into();
+        assert_eq!(search_everywhere(&chs, &hidden, "ЕЛКА").0, vec![0]);
+        assert_eq!(search_everywhere(&chs, &hidden, "ёлка").0, vec![0]);
+        // a hidden group hides ordinary channels but never a favorite
+        assert_eq!(search_everywhere(&chs, &hidden, "скрытый").0, vec![2]);
+        // several words: all must match, in the name or in the group
+        assert_eq!(search_everywhere(&chs, &HashSet::new(), "скрыт любим").0, vec![2]);
+    }
+
+    #[test]
     fn test_search_10k_channels_under_10ms() {
         let chs: Vec<Channel> = (0..10_000)
             .map(|i| make_channel(i, &format!("Channel {} HD", i), "General", i % 10 == 0))
@@ -170,5 +230,9 @@ mod tests {
         let elapsed = t0.elapsed();
         assert_eq!(res.len(), 19);
         assert!(elapsed.as_millis() < 50, "10k search took too long: {:?}", elapsed);
+        let t1 = Instant::now();
+        let (all, favs) = search_everywhere(&chs, &hidden, "hd");
+        assert_eq!((all.len(), favs), (10_000, 1_000));
+        assert!(t1.elapsed().as_millis() < 100, "10k search everywhere took too long");
     }
 }

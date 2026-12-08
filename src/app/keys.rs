@@ -44,7 +44,13 @@ impl IptiviApp {
 
             match key {
                 "escape" => {
-                    self.focused_input = FocusedInput::None;
+                    if self.focused_input == FocusedInput::Search && !self.search_query.is_empty() {
+                        // First Esc clears the query and brings the list back; the next one leaves the field.
+                        self.clear_focused();
+                        self.rebuild_filtered_cache();
+                    } else {
+                        self.focused_input = FocusedInput::None;
+                    }
                     cx.notify();
                     return;
                 }

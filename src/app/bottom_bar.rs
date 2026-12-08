@@ -799,7 +799,7 @@ impl IptiviApp {
 
     pub(super) fn pill_btn(
         &self,
-        label: &'static str,
+        label: impl Into<SharedString>,
         active: bool,
         handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
@@ -814,6 +814,6 @@ impl IptiviApp {
             .text_color(if active { rgb(0xFFFFFF) } else { rgb(0xE2E8F0) })
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, handler)
-            .child(SharedString::from(label))
+            .child(label.into())
     }
 }

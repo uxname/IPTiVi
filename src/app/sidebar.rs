@@ -119,6 +119,8 @@ impl IptiviApp {
                                     .text_color(rgb(0xF1F5F9))
                                     .child(if self.show_group_picker {
                                         "Группы каналов".to_string()
+                                    } else if self.search_in_sections() {
+                                        "Результаты поиска".to_string()
                                     } else if is_fav_tab {
                                         "Избранные каналы".to_string()
                                     } else if let Some(ref g) = active_group_label {
@@ -256,6 +258,44 @@ impl IptiviApp {
                                 ),
                         )
                     })
+                    .when(!self.search_query.trim().is_empty() && !self.show_group_picker, |d| {
+                        // Where the query looks: everywhere (default) or only in the open group / favorites.
+                        let scope_name = match &self.group_filter {
+                            GroupFilter::Favorites => Some("избранном".to_string()),
+                            GroupFilter::Group(g) => Some(g.clone()),
+                            GroupFilter::All => None,
+                        };
+                        let everywhere = self.search_everywhere || scope_name.is_none();
+                        d.child(
+                            div()
+                                .px_3()
+                                .pb_2()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(div().min_w_0().text_base().text_color(rgb(HINT)).child(if everywhere {
+                                    "Ищем по всем каналам".to_string()
+                                } else {
+                                    format!("Ищем только в: {}", scope_name.clone().unwrap_or_default())
+                                }))
+                                .when_some(scope_name, |d, name| {
+                                    d.child(self.pill_btn(
+                                        if everywhere {
+                                            format!("Только в: {name}")
+                                        } else {
+                                            "Везде".to_string()
+                                        },
+                                        false,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.search_everywhere = !this.search_everywhere;
+                                            this.rebuild_filtered_cache();
+                                            cx.notify();
+                                        }),
+                                    ))
+                                }),
+                        )
+                    })
                     .child(if self.show_group_picker {
                         let q_lower = self.search_query.trim().to_lowercase();
                         div()
@@ -313,6 +353,52 @@ impl IptiviApp {
                                     }),
                             )
                             .into_any_element()
+                    } else if !self.search_query.trim().is_empty() && self.cached_filtered.is_empty() {
+                        div()
+                            .flex_1()
+                            .p_5()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_3()
+                            .child(svg().data(icons::SEARCH).size(self.u(36.0)).text_color(rgb(0x64748B)))
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xE2E8F0))
+                                    .child("Ничего не найдено"),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(0xC0C8D2))
+                                    .child("Проверьте написание или попробуйте часть названия."),
+                            )
+                            .child(self.pill_btn(
+                                "Сбросить поиск",
+                                true,
+                                cx.listener(|this, _, _, cx| {
+                                    this.search_query.clear();
+                                    this.input_cursor = 0;
+                                    this.selection_anchor = None;
+                                    this.rebuild_filtered_cache();
+                                    cx.notify();
+                                }),
+                            ))
+                            .when(!self.search_everywhere, |d| {
+                                d.child(self.pill_btn(
+                                    "Искать везде",
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.search_everywhere = true;
+                                        this.rebuild_filtered_cache();
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
+                            .into_any_element()
                     } else if is_fav_tab && self.cached_filtered.is_empty() {
                         div()
                             .flex_1()
@@ -351,7 +437,7 @@ impl IptiviApp {
                             ))
                             .into_any_element()
                     } else {
-                        let count = self.cached_filtered.len();
+                        let count = self.cached_rows.len();
                         // Width left for the name and the programme (a little less than the real one: a line
                         // that is cut a bit late is better than one that rests with its tail under the edge).
                         let name_avail = (sidebar_w
@@ -374,7 +460,27 @@ impl IptiviApp {
                                     count,
                                     cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
                                         range
-                                            .map(|list_idx| {
+                                            .map(|row| {
+                                                let list_idx = match this.cached_rows.get(row) {
+                                                    Some(ListRow::Channel(i)) => *i,
+                                                    Some(ListRow::Header(title, n)) => {
+                                                        // A section title ("В избранном · 2"): a row as tall as a channel.
+                                                        return div()
+                                                            .h(px(CHANNEL_ROW_H * this.ui_k))
+                                                            .px_2()
+                                                            .pb_1p5()
+                                                            .flex()
+                                                            .items_end()
+                                                            .child(
+                                                                div()
+                                                                    .text_base()
+                                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                                    .text_color(rgb(CAPTION))
+                                                                    .child(format!("{title} · {n}")),
+                                                            );
+                                                    }
+                                                    None => return div().h(px(CHANNEL_ROW_H * this.ui_k)),
+                                                };
                                                 let idx = this.cached_filtered[list_idx];
                                                 let ch = &this.channels[idx];
                                                 let ch_id = ch.id;

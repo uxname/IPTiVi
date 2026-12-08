@@ -75,6 +75,8 @@ impl IptiviApp {
             cached_initials: Vec::new(),
             cached_groups: Vec::new(),
             cached_filtered: Vec::new(),
+            cached_rows: Vec::new(),
+            search_everywhere: true,
             sources,
             hidden_groups,
             group_filter: init_filter,
@@ -90,7 +92,7 @@ impl IptiviApp {
                 | Some("settings-form-long")
                 | Some("settings-report") => ActiveView::Settings,
                 Some("home") => ActiveView::Home,
-                Some("player" | "player-pause" | "player-full" | "player-reserve") => ActiveView::Player,
+                Some("player" | "player-pause" | "player-full" | "player-reserve" | "search") => ActiveView::Player,
                 _ if home_cfg.start_on_home => ActiveView::Home,
                 _ => ActiveView::Player,
             },
@@ -339,6 +341,14 @@ impl IptiviApp {
                     }
                     _ => app.reserve_trend = crate::reserve::Trend::Up,
                 }
+                app.trigger_auto_osd(3600);
+            }
+            // Developer view `search`: a query typed in the channel list (IPTIVI_SEARCH, IPTIVI_SEARCH_SCOPE=group).
+            if init_view == Some("search") {
+                app.search_query = std::env::var("IPTIVI_SEARCH").unwrap_or_else(|_| "спорт".to_string());
+                app.search_everywhere = std::env::var("IPTIVI_SEARCH_SCOPE").as_deref() != Ok("group");
+                app.input_cursor = app.search_query.chars().count();
+                app.rebuild_filtered_cache();
                 app.trigger_auto_osd(3600);
             }
             if init_view == Some("player-pause") {
