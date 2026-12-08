@@ -137,6 +137,7 @@ pub struct IptiviApp {
     volume: i64,
     hwdec_mode: String,
     auto_refresh_hours: u32,
+    show_osd_on_switch: bool,
     last_maintenance_ts: i64,
     last_cleanup_ts: i64,
     last_auto_refresh_try: i64,
@@ -614,9 +615,13 @@ impl IptiviApp {
             .cloned()
     }
 
+    /// The "channel name on screen" switch in the settings (saved; the panel itself still shows on mouse
+    /// move, pause, trouble and rewind whatever this says).
     fn toggle_osd(&mut self) {
-        self.osd_visible = !self.osd_visible;
-        self.osd_hide_at_ts = None;
+        self.show_osd_on_switch = !self.show_osd_on_switch;
+        if let Ok(guard) = self.db.lock() {
+            let _ = guard.save_setting("show_osd_on_switch", &self.show_osd_on_switch.to_string());
+        }
     }
 
     fn set_auto_refresh_hours(&mut self, hours: u32) {

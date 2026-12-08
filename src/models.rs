@@ -120,6 +120,8 @@ pub struct AppSettings {
     pub hwdec: String,
     /// Auto-refresh interval in hours (0 = manual only).
     pub auto_refresh_hours: u32,
+    /// Show the panel and captions for a few seconds after a channel change.
+    pub show_osd_on_switch: bool,
 }
 
 impl Default for AppSettings {
@@ -131,6 +133,7 @@ impl Default for AppSettings {
             timeshift_max_mb: 256,
             hwdec: "auto-copy".to_string(),
             auto_refresh_hours: 24,
+            show_osd_on_switch: true,
         }
     }
 }

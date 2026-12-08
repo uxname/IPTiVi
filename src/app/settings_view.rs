@@ -24,7 +24,7 @@ impl IptiviApp {
             .child(self.switch_row(
                 "Название канала на экране",
                 "При переключении канала показывать его название и передачу поверх картинки",
-                self.osd_visible,
+                self.show_osd_on_switch,
                 cx.listener(|this, _, _, cx| {
                     this.toggle_osd();
                     cx.notify();

@@ -130,6 +130,7 @@ impl IptiviApp {
             volume: settings.volume as i64,
             hwdec_mode: settings.hwdec,
             auto_refresh_hours: settings.auto_refresh_hours,
+            show_osd_on_switch: settings.show_osd_on_switch,
             last_maintenance_ts: now,
             last_cleanup_ts: now,
             last_auto_refresh_try: 0,

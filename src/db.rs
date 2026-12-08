@@ -829,6 +829,7 @@ impl Database {
                             s.auto_refresh_hours = v;
                         }
                     }
+                    "show_osd_on_switch" => s.show_osd_on_switch = row.1 != "false",
                     _ => {}
                 }
             }
@@ -984,6 +985,16 @@ impl Database {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn osd_on_switch_setting_defaults_to_on_and_survives_a_reload() {
+        let db = Database::open_in_memory().unwrap();
+        assert!(db.load_settings().show_osd_on_switch);
+        db.save_setting("show_osd_on_switch", "false").unwrap();
+        assert!(!db.load_settings().show_osd_on_switch);
+        db.save_setting("show_osd_on_switch", "true").unwrap();
+        assert!(db.load_settings().show_osd_on_switch);
+    }
 
     #[test]
     fn test_atomic_m3u_import_preserves_old_on_failure() {
