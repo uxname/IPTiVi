@@ -64,7 +64,8 @@ fn log(level: &str, msg: &str) {
         return;
     };
     let ts = Local::now().format("%Y-%m-%d %H:%M:%S");
-    let line = format!("[{ts}] [{level}] {msg}\n");
+    // Errors of the network and of mpv carry whole addresses: whatever is written is cleaned first.
+    let line = format!("[{ts}] [{level}] {}\n", crate::report::redact_text(msg, &[]));
     if guard.written + line.len() as u64 > MAX_LOG_BYTES {
         rotate(&mut guard);
     }

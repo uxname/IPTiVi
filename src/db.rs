@@ -804,6 +804,25 @@ impl Database {
             .map_err(|e| format!("Collect get_epg_for_channel failed: {e}"))
     }
 
+    /// (lists, channels) — numbers only, for the problem report.
+    pub fn counts(&self) -> (i64, i64) {
+        let n = |sql: &str| self.conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(0);
+        (n("SELECT COUNT(*) FROM sources"), n("SELECT COUNT(*) FROM channels"))
+    }
+
+    /// Names of all lists and channels: the problem report cuts them out of the text.
+    pub fn all_names(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        for sql in ["SELECT name FROM sources", "SELECT DISTINCT name FROM channels"] {
+            if let Ok(mut stmt) = self.conn.prepare(sql)
+                && let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0))
+            {
+                v.extend(rows.flatten());
+            }
+        }
+        v
+    }
+
     pub fn load_settings(&self) -> AppSettings {
         let mut s = AppSettings::default();
         if let Ok(mut stmt) = self.conn.prepare("SELECT key, value FROM settings")

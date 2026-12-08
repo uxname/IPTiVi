@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- "Save problem report" button (Settings → Help): one text file with the last log lines and a few facts about the
+  system; links, addresses, passwords, keys, e-mails and names of lists and channels are cut out. Nothing is sent.
+- The log writer cuts addresses and keys out of every message it writes (network and mpv errors carry whole links).
+
 ## [0.1.2] - 2026-12-08
 
 ### Fixed

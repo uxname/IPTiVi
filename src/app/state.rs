@@ -87,7 +87,8 @@ impl IptiviApp {
                 | Some("settings-all")
                 | Some("settings-groups")
                 | Some("settings-form")
-                | Some("settings-form-long") => ActiveView::Settings,
+                | Some("settings-form-long")
+                | Some("settings-report") => ActiveView::Settings,
                 Some("home") => ActiveView::Home,
                 Some("player" | "player-pause" | "player-full") => ActiveView::Player,
                 _ if home_cfg.start_on_home => ActiveView::Home,
@@ -193,6 +194,9 @@ impl IptiviApp {
             net_probe: habits::new_probe(),
             last_net_check: std::time::Instant::now() - Duration::from_secs(60),
             settings_notice: None,
+            report_slot: Arc::new(Mutex::new(None)),
+            report_busy: Arc::new(AtomicBool::new(false)),
+            report_result: None,
             phone_setup: None,
             phone_qr: None,
             phone_error: None,
@@ -263,6 +267,11 @@ impl IptiviApp {
             app.input_cursor = 120;
             app.selection_anchor = Some(100);
         }
+        if init_view == Some("settings-report") {
+            // Invented path and answer: to look at the "Помощь" card. Nothing is written.
+            app.report_result = Some(Ok(PathBuf::from("/home/me/Документы/iptivi-report-20261208-1200.txt")));
+            app.settings_scroll.scroll_to_top_of_item(5);
+        }
         if matches!(init_view, Some("phone-loading" | "home-loading")) {
             // A list is "loading" (nothing is really downloaded): to look at the waiting screen.
             app.import_in_progress.store(true, Ordering::SeqCst);
@@ -312,6 +321,7 @@ impl IptiviApp {
                         cx.activate(true);
                     }
                     let imported = app.poll_import_result();
+                    let report_changed = app.poll_report();
                     app.maybe_run_maintenance();
                     app.track_watch();
                     let delete_expired = match app.pending_delete {
@@ -396,6 +406,7 @@ impl IptiviApp {
                     let playing_seekable = app.is_playing_archive
                         && app.mpv.as_ref().map(|m| m.playback_progress().1 > 1.0).unwrap_or(false);
                     if imported
+                        || report_changed
                         || net_changed
                         || delete_expired
                         || archive_ready

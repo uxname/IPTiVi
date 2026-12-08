@@ -6,7 +6,9 @@ body:
     attributes:
       value: |
         **Never paste real provider links, playlists, passwords or unedited logs.** They contain secret keys.
-        Replace addresses with `example.com`. Screenshots must not show real channel lists you do not want to publish.
+        Best: in the program open *Settings → Help → Save problem report* and attach the saved file here.
+        It has links, addresses, passwords and the names of your lists and channels cut out. **Look through the file
+        before sending it.** Screenshots must not show real channel lists you do not want to publish.
   - type: input
     id: version
     attributes:
@@ -34,6 +36,6 @@ body:
   - type: textarea
     id: log
     attributes:
-      label: Log (edited)
-      description: "~/.local/share/iptivi/logs/iptivi.log. The program already hides link paths, but check it before pasting."
+      label: Problem report or log (checked)
+      description: "Drag the file from Settings → Help → Save problem report into this box. Do not paste raw terminal output: it can contain provider links."
       render: text

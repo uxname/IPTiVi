@@ -11,6 +11,7 @@ mod models;
 mod net;
 mod phone_setup;
 mod player;
+mod report;
 mod search;
 mod single_instance;
 mod textedit;
@@ -151,7 +152,7 @@ fn main() {
         let (ch_count, epg_url) = db.import_m3u_atomic(sid, reader).expect("Failed to import M3U");
         println!("Imported channels: {ch_count}");
         if let Some(epg) = epg_url {
-            println!("Importing EPG from: {epg}");
+            println!("Importing EPG from: {}", logger::redact_url(&epg));
             let epg_reader = app::open_location_reader(&epg, app::MAX_XMLTV_BYTES).expect("Failed to open EPG");
             let epg_count = db.import_xmltv_atomic(sid, epg_reader).expect("Failed to import XMLTV");
             println!("Imported EPG programmes: {epg_count}");
@@ -190,6 +191,7 @@ fn main() {
                 "settings-groups" => Some("settings-groups"),
                 "settings-form" => Some("settings-form"),
                 "settings-form-long" => Some("settings-form-long"),
+                "settings-report" => Some("settings-report"),
                 "player" => Some("player"),
                 "player-pause" => Some("player-pause"),
                 "player-full" => Some("player-full"),
