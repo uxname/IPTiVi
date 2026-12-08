@@ -273,7 +273,7 @@ impl IptiviApp {
                 .top_0()
                 .left_0()
                 .w_full()
-                .h(self.u(36.0))
+                .h(self.u(40.0))
                 .px_4()
                 .bg(rgb(0x1B2434))
                 .border_b_1()
@@ -290,8 +290,9 @@ impl IptiviApp {
                         .text_color(rgb(0xF8FAFC))
                         .child(text),
                 )
-                .child(a)
-                .child(b)
+                // Smaller text: the buttons must not touch the edges of the strip.
+                .child(div().text_sm().child(a))
+                .child(div().text_sm().child(b))
                 .into_any_element()
         };
         if self.reserve_filling && self.reserve_active() {

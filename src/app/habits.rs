@@ -183,7 +183,7 @@ impl IptiviApp {
         false
     }
 
-    /// One calm strip on top of the screens without video; on the player the bottom line says it.
+    /// One calm strip at the bottom of the screens without video; on the player the bottom line says it.
     pub(super) fn offline_bar(&self) -> Option<gpui::AnyElement> {
         if !self.offline || matches!(self.active_view, ActiveView::Player | ActiveView::EpgGrid) {
             return None;
@@ -191,7 +191,8 @@ impl IptiviApp {
         Some(
             div()
                 .absolute()
-                .top(self.u(12.0))
+                // Bottom, like the undo pill (above it when both show): on top it covered the screen title.
+                .bottom(self.u(if self.pending_delete.is_some() { 104.0 } else { 32.0 }))
                 .left_0()
                 .w_full()
                 .flex()
