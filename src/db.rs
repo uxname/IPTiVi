@@ -829,6 +829,14 @@ impl Database {
                             s.auto_refresh_hours = v;
                         }
                     }
+                    "reserve_minutes" => {
+                        // Only the presets are accepted: the file can be edited by hand.
+                        if let Ok(v) = row.1.parse::<u32>()
+                            && crate::reserve::PRESETS.contains(&v)
+                        {
+                            s.reserve_minutes = v;
+                        }
+                    }
                     _ => {}
                 }
             }
