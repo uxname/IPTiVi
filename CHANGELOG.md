@@ -6,15 +6,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
-### Fixed
-- "Open folder" after saving the problem report did nothing in the AppImage: the file manager was started with the
-  AppImage's library path and failed silently. Programs we start now get the environment from before `AppRun`
-  (`src/extproc.rs`), several openers are tried, and the card says "Папка открыта" or shows the path to open by hand.
+## [0.2.1] - 2026-12-08
+
+### Added
+- Live button in the player bar that keeps its place: a calm grey "В эфире" while you watch live and a bright
+  "К эфиру" as soon as you are behind the live edge for any reason (archive, pause, rewind inside the buffer,
+  reserve viewing). One press (or `E` / `End`) goes back to live; with the reserve on the player says that the
+  reserve starts to fill again. Analysis of the bar: `docs/ux/player-bar.md`.
 
 ### Changed
 - Channel search looks through the whole catalog, not only the open group or the favorites, and shows the matches
   in two sections ("В избранном", "Все каналы"), like the search in Apple TV. "Только в: …" narrows it to the open
   group; Esc clears the query; "ё" and "е" are the same letter; an empty result offers "Сбросить поиск".
+
+### Fixed
+- "Open folder" after saving the problem report did nothing in the AppImage: the file manager was started with the
+  AppImage's library path and failed silently. Programs we start now get the environment from before `AppRun`
+  (`src/extproc.rs`), several openers are tried, and the card says "Папка открыта" or shows the path to open by hand.
+- After a rewind inside the buffer there was no way back to live except clicking the very end of the bar; the
+  "forward" button now also appears while you are behind the live edge inside the buffer.
+- The live button is no longer the first thing to disappear in a narrow window: only its words give way.
 
 ## [0.2.0] - 2026-12-08
 

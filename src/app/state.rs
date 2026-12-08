@@ -161,6 +161,9 @@ impl IptiviApp {
             live_latency: 40,
             live_anchor: None,
             live_gen: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            live_mark: None,
+            live_button_seen: seek::LiveButton::Hidden,
+            behind_dev_secs: None,
             live_anchor_slot: Arc::new(Mutex::new(None)),
             big_time_until: 0,
             big_time_shown: false,
@@ -318,6 +321,9 @@ impl IptiviApp {
         } else if let Some(id) = app.selected_channel_id {
             app.tune_channel_by_id(id);
             // Developer views for looking at the picture: paused after a few seconds / full screen.
+            if init_view.is_some_and(|v| v.starts_with("player")) {
+                app.behind_dev_secs = std::env::var("IPTIVI_BEHIND").ok().and_then(|v| v.parse().ok());
+            }
             if init_view == Some("player-reserve") {
                 app.reserve_temp = Some(3);
                 app.reserve_dev_secs = Some(160);
@@ -456,6 +462,7 @@ impl IptiviApp {
                     }
 
                     let reserve_changed = app.poll_reserve();
+                    let live_changed = app.refresh_live_mark();
                     let playing_seekable = app.is_playing_archive
                         && app.mpv.as_ref().map(|m| m.playback_progress().1 > 1.0).unwrap_or(false);
                     if imported
@@ -470,6 +477,7 @@ impl IptiviApp {
                         || num_committed
                         || stream_changed
                         || reserve_changed
+                        || live_changed
                         || playing_seekable
                         || ticks.is_multiple_of(20)
                     {

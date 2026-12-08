@@ -336,7 +336,7 @@ impl IptiviApp {
             let on_screen = self.archive_wall_pos().or(Some(self.last_archive_wall));
             let base = seek_base(self.archive_target, Self::now_ts(), on_screen);
             self.seek_to_wall(&ch, base + secs);
-        } else if self.paused {
+        } else if self.paused || self.behind_live_secs().is_some() {
             self.seek_in_buffer(secs as f64, false);
         } else {
             self.show_hint("Это прямой эфир: вперёд перематывать нельзя");
@@ -349,6 +349,13 @@ impl IptiviApp {
             return;
         };
         let before = m.playback_progress().0;
+        // The first step away from the live edge: from now on the "to live" button knows the picture is behind.
+        if delta < 0.0 {
+            self.mark_leaving_live();
+        }
+        let Some(m) = &self.mpv else {
+            return;
+        };
         m.seek_relative(delta as i64);
         self.note_seek();
         if check_landing {

@@ -23,7 +23,7 @@ mod seek;
 mod settings_view;
 mod sidebar;
 use bar_layout::{BarLayout, BarWants};
-use seek::{SeekState, format_signed_delta, seek_amounts};
+use seek::{LiveButton, SeekState, format_signed_delta, seek_amounts};
 mod textfield;
 mod volume;
 use catalog_view::{HINT, big_btn, choice_btn, settings_card};
@@ -190,6 +190,13 @@ pub struct IptiviApp {
     /// Wall-clock time where the running live stream started (position 0), when known.
     live_anchor: Option<i64>,
     live_gen: Arc<std::sync::atomic::AtomicU64>,
+    /// Live, without a recording: where the picture was (and when) as the viewer left the live edge by a
+    /// pause or a rewind in the buffer. None = at the edge. See `behind_live_secs`.
+    live_mark: Option<(f64, std::time::Instant)>,
+    /// What the live button showed at the last tick (a change asks for a redraw).
+    live_button_seen: seek::LiveButton,
+    /// Developer views (`IPTIVI_BEHIND=<seconds>` with `--view player*`): pretend to be that far behind live.
+    behind_dev_secs: Option<i64>,
     live_anchor_slot: Arc<Mutex<Option<(String, i64)>>>,
     /// Big clock over the video after a rewind: until when, and whether it is on screen.
     big_time_until: i64,
