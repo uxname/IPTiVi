@@ -144,6 +144,7 @@ impl IptiviApp {
             reserve_epoch: std::time::Instant::now(),
             reserve_last_sec: 0,
             reserve_dev_secs: None,
+            show_osd_on_switch: settings.show_osd_on_switch,
             last_maintenance_ts: now,
             last_cleanup_ts: now,
             last_auto_refresh_try: 0,

@@ -122,6 +122,8 @@ pub struct AppSettings {
     pub auto_refresh_hours: u32,
     /// Reserve viewing: minutes kept behind the live edge (0 = off), see `reserve.rs`.
     pub reserve_minutes: u32,
+    /// Show the panel and captions for a few seconds after a channel change.
+    pub show_osd_on_switch: bool,
 }
 
 impl Default for AppSettings {
@@ -134,6 +136,7 @@ impl Default for AppSettings {
             hwdec: "auto-copy".to_string(),
             auto_refresh_hours: 24,
             reserve_minutes: 0,
+            show_osd_on_switch: true,
         }
     }
 }

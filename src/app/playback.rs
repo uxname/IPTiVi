@@ -36,7 +36,9 @@ impl IptiviApp {
             mpv.play_debounced(ch.url.clone());
             self.probe_live_anchor(&ch);
         }
-        self.trigger_auto_osd(5);
+        if self.show_osd_on_switch {
+            self.trigger_auto_osd(5);
+        }
         if !ch.tvg_logo.is_empty() {
             let cache = Arc::clone(&self.logo_cache);
             let logo_url = ch.tvg_logo.clone();
