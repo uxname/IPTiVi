@@ -1124,20 +1124,33 @@ mod tests {
 
     #[test]
     fn test_epg_window_and_cleanup() {
+        // The importer drops programmes older than a week, so the dates follow the clock (a fixed date
+        // made this test fail a week after it was written).
+        let day = |back: i64, hour: u32| {
+            (chrono::Utc::now() - chrono::Duration::days(back))
+                .format(&format!("%Y%m%d{hour:02}0000 +0000"))
+                .to_string()
+        };
         let mut db = Database::open_in_memory().unwrap();
-        let xml = r#"<tv>
-          <programme start="20261201100000 +0000" stop="20261201110000 +0000" channel="ch1"><title>Old</title></programme>
-          <programme start="20261207100000 +0000" stop="20261207110000 +0000" channel="ch1"><title>Current</title></programme>
-        </tv>"#;
+        let xml = format!(
+            r#"<tv>
+          <programme start="{}" stop="{}" channel="ch1"><title>Old</title></programme>
+          <programme start="{}" stop="{}" channel="ch1"><title>Current</title></programme>
+        </tv>"#,
+            day(4, 10),
+            day(4, 11),
+            day(1, 10),
+            day(1, 11)
+        );
         let count = db.import_xmltv_atomic(0, Cursor::new(xml)).unwrap();
         assert_eq!(count, 2);
 
-        let cutoff = crate::xmltv::parse_xmltv_time("20261202000000 +0000").unwrap();
+        let cutoff = crate::xmltv::parse_xmltv_time(&day(2, 0)).unwrap();
         let deleted = db.cleanup_old_epg(cutoff).unwrap();
         assert_eq!(deleted, 1);
 
-        let start = crate::xmltv::parse_xmltv_time("20261207090000 +0000").unwrap();
-        let end = crate::xmltv::parse_xmltv_time("20261207120000 +0000").unwrap();
+        let start = crate::xmltv::parse_xmltv_time(&day(1, 9)).unwrap();
+        let end = crate::xmltv::parse_xmltv_time(&day(1, 12)).unwrap();
         let win = db.get_epg_window(&["ch1".to_string()], start, end).unwrap();
         assert_eq!(win["ch1"].len(), 1);
         assert_eq!(win["ch1"][0].title, "Current");

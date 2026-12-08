@@ -837,8 +837,8 @@ impl MpvEngine {
         let (bar_w, bar_h) = (520.0, 10.0);
         let (x0, y0) = (640.0 - bar_w / 2.0, 430.0);
         let text = format!(
-            "{{\\an5\\pos(640,300)\\fs46\\b1\\c&HFFFFFF&\\3c&H000000&\\bord3\\shad1}}Копим запас\\N\\
-             {{\\fs84}}{} из {}\\N\\
+            "{{\\an5\\pos(640,300)\\fs46\\b1\\c&HFFFFFF&\\3c&H000000&\\bord3\\shad1}}Копим запас\\N\
+             {{\\fs84}}{} из {}\\N\
              {{\\fs30\\b0\\bord2}}Enter — начать сейчас",
             crate::reserve::clock(have),
             crate::reserve::clock(goal),

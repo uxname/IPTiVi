@@ -4,6 +4,15 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Reserve viewing for a weak or unstable connection: presets of 1, 3, 10 and 30 minutes (Settings), a one-channel
+  choice (key `R`) and an offer when the picture keeps freezing. The player stores the live stream on disk first
+  ("Копим запас", "Start now" / Enter), then plays without freezes; the badge and the captions show how much is stored
+  and whether it grows or melts. After an outage the stored part plays out and the stream is queued again.
+- `tools/measure/hls_throttle.py` and the `measure_reserve` test: a throttled local HLS live to measure buffering.
+
 ## [0.1.2] - 2026-12-08
 
 ### Fixed

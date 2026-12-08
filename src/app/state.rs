@@ -318,6 +318,13 @@ impl IptiviApp {
                         app.reserve_dev_secs = None;
                         app.reserve_offer = true;
                     }
+                    Ok("settings") => {
+                        // The settings screen scrolled to the reserve block (card 2: lists, viewing, reserve).
+                        app.reserve_temp = None;
+                        app.reserve_dev_secs = None;
+                        app.active_view = ActiveView::Settings;
+                        app.settings_scroll.scroll_to_item(2);
+                    }
                     _ => app.reserve_trend = crate::reserve::Trend::Up,
                 }
                 app.trigger_auto_osd(3600);

@@ -106,7 +106,7 @@ impl IptiviApp {
             self.osd_visible,
             self.paused,
             self.last_reconnecting || self.slow_wait() || self.reserve_caption().is_some_and(|(_, low)| low),
-        );
+        ) && !self.reserve_filling; // the fill picture in the middle says it all
         let lines = if show { self.caption_lines() } else { Vec::new() };
         let (w, h) = (
             f32::from(window.viewport_size().width),
