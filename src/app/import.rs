@@ -339,7 +339,6 @@ impl IptiviApp {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     #[test]
     fn source_limit_fails_instead_of_cutting() {
