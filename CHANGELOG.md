@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-09
+
+### Changed
+- The key help in the settings and both READMEs now say that `L` opens the channel list in full screen.
+
+### Fixed
+- Tests for finding the playing channel again after a list refresh and for the fading time of a released panel.
+
 ## [0.3.0] - 2026-12-09
 
 ### Added
