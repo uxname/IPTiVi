@@ -1,7 +1,8 @@
 //! Keeping the disk tidy over years: leftovers of crashed runs and a database file that never shrinks.
 //!
 //! Everything else the app writes is bounded by design: the log (4 files of 2 MB), the logo cache
-//! (50 MB, oldest files go first), viewing statistics (90 days), the guide (replaced on every load).
+//! (50 MB, oldest files go first), viewing statistics (90 days), the guide (replaced on every load), the blur
+//! pictures of a channel switch (memory folder only, three files at a time, deleted at exit and for dead runs).
 
 use std::path::{Path, PathBuf};
 

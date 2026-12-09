@@ -120,6 +120,7 @@ fn main() {
     // Leftovers of a crashed run (only one copy of the app runs, so anything here is stale):
     // the pause buffer on disk and an unfinished guide import.
     if !is_cli_import {
+        player::clean_blur_files(true); // blurred pictures of a run that no longer exists (memory folder)
         let freed = housekeeping::clean_dir_files(&housekeeping::timeshift_dir())
             + housekeeping::remove_stale_staging(&db_path);
         if freed > 0 {

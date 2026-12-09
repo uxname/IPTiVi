@@ -994,6 +994,7 @@ mod tests {
 }
 
 mod blur;
+pub use blur::clean_blur_files;
 #[cfg(test)]
 mod measure;
 #[cfg(test)]

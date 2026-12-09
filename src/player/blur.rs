@@ -17,13 +17,17 @@ use std::time::Instant;
 
 static BLUR_GEN: AtomicU64 = AtomicU64::new(0);
 static SETS: AtomicU64 = AtomicU64::new(0);
+/// Set when the player is closing: a picture that is still being made then deletes its own files.
+static CLOSING: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static READY: Mutex<Option<Arc<Ready>>> = Mutex::new(None);
 static FALLBACK: Mutex<Option<Arc<Ready>>> = Mutex::new(None);
 const OVERLAY_ID: &str = "7";
 /// Strength of each step: three to melt in (about 35 ms), two to clear.
-const LEVELS: [f32; 5] = [0.45, 0.8, 1.0, 0.6, 0.3];
+const LEVELS: [f32; 3] = [0.45, 0.8, 1.0];
 const FADE_IN: usize = 3;
+/// Clearing walks the same strengths back (so only three files per picture are made).
+const FADE_OUT: [usize; 2] = [1, 0];
 const STEP: Duration = Duration::from_millis(17);
 /// A snapshot older than this is not used (the picture has moved on too much).
 const FRESH: Duration = Duration::from_secs(4);
@@ -53,7 +57,10 @@ static ENABLED: AtomicBool = AtomicBool::new(true);
 const WAIT_LIMIT: Duration = Duration::from_secs(8);
 
 fn disabled() -> bool {
-    !ENABLED.load(Ordering::SeqCst) || std::env::var("IPTIVI_BLUR").is_ok_and(|v| v == "0")
+    scratch_dir().is_none()
+        || CLOSING.load(Ordering::SeqCst)
+        || !ENABLED.load(Ordering::SeqCst)
+        || std::env::var("IPTIVI_BLUR").is_ok_and(|v| v == "0")
 }
 
 impl MpvEngine {
@@ -108,6 +115,13 @@ impl MpvEngine {
             g.as_ref()
                 .is_some_and(|r| r.size == (geo[0], geo[1]) && r.taken.elapsed() < REFRESH)
         });
+        if !fits_in_memory_folder(
+            crate::housekeeping::free_bytes(&scratch_dir().unwrap_or_default()),
+            geo[0],
+            geo[1],
+        ) {
+            return;
+        }
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| clean_blur_files(true));
         if recent && have_fallback || BUSY.swap(true, Ordering::SeqCst) {
@@ -168,7 +182,8 @@ fn make_ready(rgba: &image::RgbaImage, size: (u32, u32)) -> Option<Ready> {
         ready.paths.push(path.clone()); // dropped (and deleted) with `ready` even if a write fails
         std::fs::write(&path, raw).ok()?;
     }
-    Some(ready)
+    // Closing while this was being made: `ready` is dropped here and takes its files with it.
+    (!CLOSING.load(Ordering::SeqCst)).then_some(ready)
 }
 
 fn show(mpv: &Mpv, ready: &Ready, level: usize) {
@@ -299,7 +314,7 @@ fn finish(mpv: Arc<Mpv>, ready: &Ready, turn: u64, geo: [u32; 6], kind: &str, fi
     if BLUR_GEN.load(Ordering::SeqCst) != turn {
         return; // a newer switch owns the overlay now
     }
-    for level in FADE_IN..LEVELS.len() {
+    for level in FADE_OUT {
         show(&mpv, ready, level);
         thread::sleep(STEP);
     }
@@ -383,19 +398,28 @@ fn pid_in_name(name: &str) -> Option<u32> {
     name.strip_prefix("iptivi-zap-")?.split('-').next()?.parse().ok()
 }
 
-fn scratch_dir() -> PathBuf {
-    if std::path::Path::new("/dev/shm").is_dir() {
-        PathBuf::from("/dev/shm")
-    } else {
-        std::env::temp_dir()
-    }
+/// Memory-backed folder for the blur files. There is no other choice: with no such folder the blur is off, so it
+/// never writes to the disk (a disk would keep what was on the screen, and slowly fill).
+fn scratch_dir() -> Option<PathBuf> {
+    let d = PathBuf::from("/dev/shm");
+    d.is_dir().then_some(d)
+}
+
+/// A picture (three files of w x h x 4 bytes) must leave plenty of the memory folder free: at least 4 pictures'
+/// worth (the picture in use, the next one being made, the fixed one, and room for the rest of the system).
+fn fits_in_memory_folder(free: Option<u64>, w: u32, h: u32) -> bool {
+    let set = u64::from(w) * u64::from(h) * 4 * LEVELS.len() as u64;
+    free.is_some_and(|f| f >= set * 4)
 }
 
 /// Removes the blur files: of this process at exit, and (at start) of processes that no longer exist
 /// (a crash or a kill leaves them; they hold blurred pictures of what was on screen).
 pub fn clean_blur_files(only_dead: bool) {
     let me = std::process::id();
-    let Ok(dir) = std::fs::read_dir(scratch_dir()) else {
+    if !only_dead {
+        CLOSING.store(true, Ordering::SeqCst);
+    }
+    let Some(dir) = scratch_dir().and_then(|d| std::fs::read_dir(d).ok()) else {
         return;
     };
     for entry in dir.flatten() {
@@ -411,7 +435,9 @@ pub fn clean_blur_files(only_dead: bool) {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    scratch_dir().join(format!("iptivi-zap-{}-{name}", std::process::id()))
+    scratch_dir()
+        .unwrap_or_default()
+        .join(format!("iptivi-zap-{}-{name}", std::process::id()))
 }
 
 #[cfg(test)]
@@ -443,6 +469,37 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_that_does_not_fit_the_memory_folder_is_not_made() {
+        // 4K: three files of 33 MB, and four pictures' worth must be free
+        assert!(!fits_in_memory_folder(Some(200 << 20), 3840, 2160));
+        assert!(fits_in_memory_folder(Some(2 << 30), 3840, 2160));
+        assert!(fits_in_memory_folder(Some(500 << 20), 1280, 720));
+        assert!(!fits_in_memory_folder(None, 1280, 720));
+    }
+
+    #[test]
+    fn the_files_go_with_the_picture() {
+        let dir = std::env::temp_dir().join(format!("iptivi-blur-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths: Vec<PathBuf> = (0..3).map(|i| dir.join(format!("{i}.bgra"))).collect();
+        for p in &paths {
+            std::fs::write(p, [0u8; 16]).unwrap();
+        }
+        let ready = Ready {
+            paths: paths.clone(),
+            size: (2, 2),
+            taken: Instant::now(),
+        };
+        assert!(paths.iter().all(|p| p.exists()));
+        drop(ready);
+        assert!(
+            paths.iter().all(|p| !p.exists()),
+            "dropping the picture deletes its files"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_wheel_has_a_bright_head_and_a_fading_tail() {
         assert!(TICKS.windows(2).all(|w| w[0] > w[1]));
         assert_eq!(TICKS[0], 1.0);
@@ -451,9 +508,10 @@ mod tests {
 
     #[test]
     fn the_steps_melt_in_and_clear_in_order() {
-        assert!(LEVELS[..FADE_IN].windows(2).all(|w| w[0] < w[1]));
+        assert!(LEVELS.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(LEVELS[FADE_IN - 1], 1.0);
-        assert!(LEVELS[FADE_IN..].windows(2).all(|w| w[0] > w[1]));
+        assert!(FADE_OUT.windows(2).all(|w| LEVELS[w[0]] > LEVELS[w[1]]));
+        assert!(FADE_OUT.iter().all(|i| *i < LEVELS.len() - 1));
     }
 
     #[test]
