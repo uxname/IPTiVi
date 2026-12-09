@@ -44,8 +44,9 @@ keyboard and simply watch. The interface is scaled for a 1080p TV, the wheel of 
 
 ## Screenshots
 
-All pictures are made in the program itself on invented data (made-up channels and programmes, a generated picture):
-no real channels, addresses or accounts are shown.
+All pictures are made in the program itself. They show neutral real channels (nature and science); the favourites are
+chosen for the picture, and no viewing history, list names, addresses or accounts are shown. The broadcast pictures
+belong to their owners.
 
 | | |
 |---|---|
