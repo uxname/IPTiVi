@@ -1,9 +1,12 @@
 mod archive;
+mod bar_info;
 mod bar_layout;
+mod bar_timeline;
 mod bottom_bar;
 mod captions;
 mod catalog_view;
 mod chrome;
+mod drawer;
 mod epg_view;
 mod habits;
 mod home_tiles;
@@ -16,10 +19,13 @@ mod playback;
 mod render;
 mod report_view;
 mod reserve_mode;
+pub(crate) mod scale;
 mod scroll;
 mod state;
 pub(crate) use import::{MAX_M3U_BYTES, MAX_XMLTV_BYTES, open_location_reader};
 mod seek;
+mod settings_form;
+mod settings_size;
 mod settings_view;
 mod sidebar;
 use bar_layout::{BarLayout, BarWants};
@@ -28,12 +34,14 @@ mod textfield;
 mod volume;
 use catalog_view::{HINT, big_btn, choice_btn, settings_card};
 
-/// Height of the player bar: timeline row + one row with the captions and the buttons.
-const BOTTOM_BAR_H: f32 = 108.0;
+/// Height of the player bar: the line of words (28) + the timeline (44, a click zone) + the buttons (68).
+const BOTTOM_BAR_H: f32 = 140.0;
+/// The panel stays at least this long after the last action (seconds).
+const OSD_MIN_SECS: i64 = 8;
 /// Height of one channel row in the left list (the same for all rows); the card is 6 px shorter.
 const CHANNEL_ROW_H: f32 = 78.0;
 /// Caption grey: light enough to read on the dark background.
-const CAPTION: u32 = 0xC0C8D2;
+const CAPTION: u32 = crate::theme::TEXT_MUTED;
 
 use crate::catchup::{build_catchup_url, build_catchup_url_at};
 use crate::db::Database;
@@ -42,7 +50,7 @@ use crate::logger;
 use crate::logos::{LogoCache, default_cache_dir};
 use crate::models::{Channel, EpgProgram, PlaylistSource};
 use crate::player::{MpvEngine, X11VideoSurface};
-use crate::search::{GroupFilter, extract_groups, filter_channel_indices, search_everywhere};
+use crate::search::{GroupFilter, extract_groups, filter_channel_indices, picker_after_edit, search_everywhere};
 
 /// One row of the channel list: a section title ("В избранном · 2") or a channel (position in `cached_filtered`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +146,11 @@ pub struct IptiviApp {
     dev_pause_at: Option<std::time::Instant>,
     inspected_epg: Option<(i64, String, EpgProgram, Option<String>)>,
     osd_visible: bool,
+    /// Full screen: the channel list slid over the picture from the left edge.
+    drawer_open: bool,
+    /// The list was opened by the pointer at the left edge (then it closes when the pointer leaves).
+    drawer_hover: bool,
+    was_fullscreen: bool,
     osd_hide_at_ts: Option<i64>,
     last_osd_mouse_at: std::time::Instant,
     last_buffering: bool,
@@ -146,6 +159,8 @@ pub struct IptiviApp {
     paused: bool,
     is_playing_archive: bool,
     hover_scrubber_frac: Option<f32>,
+    /// The pointer is on the player bar: the panel does not fade.
+    bar_hovered: bool,
     muted: bool,
     volume: i64,
     hwdec_mode: String,
@@ -221,8 +236,14 @@ pub struct IptiviApp {
     /// Window size from the last frame (layout decisions that `&self` code needs).
     last_win_w: f32,
     last_win_h: f32,
-    /// UI scale: 1.0 up to a 720 px high window, growing to 1.5 at 1080 (a TV is read from 3 m).
+    /// UI scale actually in force: auto(height) x viewer's choice, capped by the width (`app/scale.rs`).
     ui_k: f32,
+    /// Viewer's multiplier 1.0..2.0 (saved), and the `--ui-scale` override that is never saved.
+    ui_scale: f32,
+    ui_scale_override: Option<f32>,
+    /// Settings: keep the panel on screen; less motion (no spinner, no marquee).
+    keep_panel: bool,
+    reduce_motion: bool,
     /// Settings: the long lists (groups, keys) and the login form are folded until asked for.
     settings_groups_open: bool,
     settings_keys_open: bool,
@@ -321,7 +342,7 @@ impl IptiviApp {
     }
 
     fn sidebar_width_for_window(win_w: f32, k: f32) -> f32 {
-        k * if win_w >= 1600.0 {
+        let wide = k * if win_w >= 1600.0 {
             470.0
         } else if win_w >= 1024.0 {
             420.0
@@ -329,13 +350,9 @@ impl IptiviApp {
             380.0
         } else {
             270.0
-        }
-    }
-
-    /// The guide is a full-screen list when asked for, and always in a narrow window.
-    /// Interface scale for a window height (rem-based sizes follow it through `set_rem_size`).
-    pub(crate) fn ui_scale(win_h: f32) -> f32 {
-        (win_h / 720.0).clamp(1.0, 1.5)
+        };
+        // A big interface scale must not eat the window: the right side keeps at least 55 %.
+        if k > 1.2 { wide.min(win_w * 0.45) } else { wide }
     }
 
     /// A pixel size that grows with the UI scale: use it for fixed sizes instead of `px(..)`.
@@ -349,7 +366,8 @@ impl IptiviApp {
     }
 
     fn epg_is_expanded(&self) -> bool {
-        self.epg_expanded || self.last_win_w < 1000.0
+        // Also when a big interface scale leaves under 900 scale-1 px: card and list then get the full width.
+        self.epg_expanded || self.last_win_w < 1000.0 || self.last_win_w / self.ui_k < 900.0
     }
 
     /// Guide rows with two-line titles: only in the wide "Вся программа" view (narrow windows need the room).
@@ -381,6 +399,15 @@ impl IptiviApp {
         }
     }
 
+    /// Width of the channel drawer over the picture (full screen only, 0 when closed).
+    fn drawer_px(&self, win_w: f32) -> f32 {
+        if self.fullscreen && self.drawer_open && self.active_view == ActiveView::Player {
+            Self::sidebar_width_for_window(win_w, self.ui_k)
+        } else {
+            0.0
+        }
+    }
+
     fn sync_video_bounds(&self, window: &Window) {
         let Some(surface) = &self.x11_surface else {
             return;
@@ -390,7 +417,7 @@ impl IptiviApp {
             ActiveView::Settings | ActiveView::Home | ActiveView::Phone
         ) || (self.active_view == ActiveView::EpgGrid && self.epg_is_expanded())
         {
-            surface.set_bounds(0, 0, 1, 1, false, 0);
+            surface.set_bounds(0, 0, 1, 1, false, (0, 0));
             return;
         }
         let vp = window.viewport_size();
@@ -419,7 +446,8 @@ impl IptiviApp {
         } else {
             0
         };
-        surface.set_bounds(sidebar_w, 0, vw, vh, true, clip);
+        let clip_left = (self.drawer_px(win_w_logical) * scale) as u32;
+        surface.set_bounds(sidebar_w, 0, vw, vh, true, (clip, clip_left));
     }
 
     fn now_ts() -> i64 {
@@ -550,9 +578,16 @@ impl IptiviApp {
         (current, next, pct)
     }
 
+    /// Shows the panel for `secs` (never less than `OSD_MIN_SECS`); it does not fade while the pointer is on
+    /// it, on a pause, or with "Не прятать панель" (`panel_held`).
     fn trigger_auto_osd(&mut self, secs: i64) {
         self.osd_visible = true;
-        self.osd_hide_at_ts = Some(Self::now_ts() + secs.max(1));
+        let secs = if self.panel_held() {
+            3600
+        } else {
+            secs.max(OSD_MIN_SECS)
+        };
+        self.osd_hide_at_ts = Some(Self::now_ts() + secs);
     }
 
     fn commit_channel_number(&mut self) {
@@ -647,6 +682,8 @@ impl IptiviApp {
         self.search_query.clear();
         self.show_group_picker = false;
         self.sidebar_visible = true;
+        self.drawer_open = self.fullscreen;
+        self.drawer_hover = false;
         // There is no "all channels" list: the channel is shown in its own group.
         self.group_filter = GroupFilter::Group(ch.group_title.clone());
         self.rebuild_filtered_cache();
@@ -654,9 +691,9 @@ impl IptiviApp {
             Some(idx) => {
                 self.channels_scroll_handle
                     .scroll_to_item(self.row_of(idx), ScrollStrategy::Center);
-                self.show_hint(&format!("Канал «{}» найден в списке слева", ch.name));
+                self.show_hint(&format!("Канал «{}» найден в колонке «Каналы»", ch.name));
             }
-            None => self.show_hint("Этого канала нет в открытом каталоге"),
+            None => self.show_hint("Этого канала нет в открытом списке"),
         }
     }
 
@@ -816,6 +853,8 @@ impl IptiviApp {
         if let Some(new) = self.field_mut(&which).map(|s| f(s, cur, anchor)) {
             self.input_cursor = new;
             if which == FocusedInput::Search {
+                // The first letter leaves the group picker: the circle and the list then count the same thing.
+                self.show_group_picker = picker_after_edit(self.show_group_picker, &self.search_query);
                 self.rebuild_filtered_cache();
             }
         }

@@ -7,6 +7,7 @@ impl IptiviApp {
         db: Arc<Mutex<Database>>,
         single_guard: Option<crate::single_instance::SingleInstanceGuard>,
         init_view: Option<&'static str>,
+        ui_scale_override: Option<f32>,
     ) -> Self {
         let raise_requested = single_guard
             .as_ref()
@@ -92,8 +93,10 @@ impl IptiviApp {
                 | Some("settings-form-long")
                 | Some("settings-report") => ActiveView::Settings,
                 Some("home") => ActiveView::Home,
-                Some("player" | "player-pause" | "player-full" | "player-reserve" | "search") => ActiveView::Player,
-                _ if home_cfg.start_on_home => ActiveView::Home,
+                Some("player" | "player-pause" | "player-full" | "player-drawer" | "player-reserve" | "search") => {
+                    ActiveView::Player
+                }
+                _ if home_cfg.start_on_home || selected_channel_id.is_none() => ActiveView::Home,
                 _ => ActiveView::Player,
             },
             focused_input: FocusedInput::None,
@@ -121,6 +124,9 @@ impl IptiviApp {
             dev_pause_at: None,
             inspected_epg: None,
             osd_visible: false,
+            drawer_open: false,
+            drawer_hover: false,
+            was_fullscreen: false,
             osd_hide_at_ts: None,
             last_osd_mouse_at: std::time::Instant::now() - Duration::from_secs(10),
             last_buffering: false,
@@ -129,6 +135,7 @@ impl IptiviApp {
             paused: false,
             is_playing_archive: false,
             hover_scrubber_frac: None,
+            bar_hovered: false,
             muted: settings.muted,
             volume: settings.volume as i64,
             hwdec_mode: settings.hwdec,
@@ -180,6 +187,10 @@ impl IptiviApp {
             last_win_w: 1280.0,
             last_win_h: 720.0,
             ui_k: 1.0,
+            ui_scale: settings.ui_scale,
+            ui_scale_override,
+            keep_panel: settings.keep_panel,
+            reduce_motion: settings.reduce_motion,
             settings_groups_open: false,
             settings_keys_open: false,
             xtream_open: false,
@@ -241,7 +252,7 @@ impl IptiviApp {
         app.fix_default_catalog_names();
         if app.db.lock().map(|g| g.is_temporary()).unwrap_or(false) {
             app.home_notice = Some(
-                "Не удалось открыть файл с данными. Плеер работает, но список каналов добавить и сохранить настройки сейчас нельзя."
+                "Не удалось открыть файл с данными. Видео работает, но список каналов добавить и сохранить настройки нельзя. Закройте IPTiVi и запустите снова; если не поможет, освободите место на диске."
                     .to_string(),
             );
         } else if app
@@ -361,9 +372,10 @@ impl IptiviApp {
             if init_view == Some("player-pause") {
                 app.dev_pause_at = Some(std::time::Instant::now() + Duration::from_secs(8));
             }
-            if init_view == Some("player-full") {
+            if matches!(init_view, Some("player-full" | "player-drawer")) {
                 window.toggle_fullscreen();
                 app.trigger_auto_osd(3600);
+                app.drawer_open = init_view == Some("player-drawer");
             }
         }
 

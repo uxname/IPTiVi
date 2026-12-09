@@ -2,6 +2,7 @@
 //! the first-run hint and a hidden mouse pointer while watching in full screen.
 
 use super::*;
+use crate::theme;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::AtomicU8;
 
@@ -115,13 +116,13 @@ impl IptiviApp {
                         .pr_2()
                         .py_2()
                         .rounded_full()
-                        .bg(rgb(0x1B2434))
+                        .bg(rgb(theme::RAISED))
                         .border_1()
-                        .border_color(rgb(0x475569))
+                        .border_color(rgb(theme::LINE_CONTROL))
                         .child(
                             div()
                                 .text_xl()
-                                .text_color(rgb(0xF8FAFC))
+                                .text_color(rgb(theme::TEXT))
                                 .child(format!("Список «{}» удалён", self.pending_delete_name)),
                         )
                         .child(big_btn(
@@ -205,15 +206,15 @@ impl IptiviApp {
                         .px_6()
                         .py_2p5()
                         .rounded_full()
-                        .bg(rgb(0x422006))
+                        .bg(rgb(theme::RAISED))
                         .border_1()
-                        .border_color(rgb(0xB45309))
-                        .child(self.spinner("offline-spinner", 20.0, rgb(0xFBBF24)))
+                        .border_color(rgb(theme::PAUSE))
+                        .child(self.spinner("offline-spinner", 20.0, rgb(theme::PAUSE)))
                         .child(
                             div()
                                 .text_lg()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(0xFBBF24))
+                                .text_color(rgb(theme::PAUSE))
                                 .child("Нет интернета. Программа сама повторит, как только связь появится"),
                         ),
                 )
@@ -241,7 +242,7 @@ impl IptiviApp {
                 .min_w_0()
                 .p_6()
                 .rounded_2xl()
-                .bg(rgb(0x1B2434))
+                .bg(rgb(theme::RAISED))
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -254,7 +255,7 @@ impl IptiviApp {
             .left_0()
             .size_full()
             .occlude()
-            .bg(rgb(0x0B0E14))
+            .bg(rgb(theme::BG))
             .flex()
             .items_center()
             .justify_center()
@@ -305,12 +306,46 @@ impl IptiviApp {
             .into_any_element()
     }
 
+    // ---- The panel that does not fade -------------------------------------------------------
+
+    /// True while the panel must stay: the pointer is on it, a pause, or "Не прятать панель".
+    pub(super) fn panel_held(&self) -> bool {
+        self.keep_panel
+            || self.bar_hovered
+            || self.drawer_open
+            || (self.paused && self.active_view == ActiveView::Player)
+    }
+
+    /// Every tick: a held panel keeps its fading time in the future (and with "Не прятать панель" it is
+    /// always up). True when the screen must be redrawn.
+    pub(super) fn keep_panel_alive(&mut self) -> bool {
+        let soon = Self::now_ts() + OSD_MIN_SECS;
+        if self.active_view == ActiveView::Player && !self.panel_held() && self.osd_hide_at_ts.is_some_and(|t| t > soon)
+        {
+            // No longer held (list closed, pointer left the panel): the long wait ends after the usual time.
+            self.osd_hide_at_ts = Some(soon);
+        }
+        if self.active_view != ActiveView::Player || !self.panel_held() {
+            return false;
+        }
+        let was_visible = self.osd_visible;
+        if !was_visible && self.keep_panel || self.osd_visible && self.osd_hide_at_ts.is_none_or(|t| t < soon) {
+            self.osd_visible = true;
+            self.osd_hide_at_ts = Some(soon);
+        }
+        was_visible != self.osd_visible
+    }
+
     // ---- Hidden pointer in full screen ----------------------------------------------------
 
     /// Hide the pointer while the picture is alone on the screen; any movement shows the controls
     /// (that makes `osd_visible` true) and the pointer with them.
     pub(super) fn sync_cursor(&mut self) {
-        let want = self.fullscreen && self.window_active && self.active_view == ActiveView::Player && !self.osd_visible;
+        let want = self.fullscreen
+            && self.window_active
+            && self.active_view == ActiveView::Player
+            && !self.osd_visible
+            && !self.drawer_open;
         if want != self.cursor_hidden
             && let Some(s) = &self.x11_surface
         {

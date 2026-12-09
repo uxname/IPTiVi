@@ -6,6 +6,15 @@ use super::*;
 use crate::housekeeping::{PauseLeft, duration_words};
 use crate::player::CaptionLine;
 
+/// Sizes at scale 1 (the first line is the channel; it is not smaller than the programme line).
+const NAME_PX: f32 = 28.0;
+const PROGRAMME_PX: f32 = 26.0;
+const NOTE_PX: f32 = 22.0;
+/// Colours in the ASS order (blue, green, red): white, `theme::TEXT_MUTED`, `theme::PAUSE`.
+const ASS_WHITE: &str = "FFFFFF";
+const ASS_MUTED: &str = "E4D8D0";
+const ASS_WARN: &str = "689FFF";
+
 /// Captions sit on the picture only while the controls are up (a movement, a key, a new channel,
 /// a rewind) and then fade away; they stay on screen in the two states where the words matter:
 /// the pause (how long it can last) and a stuck or lost stream. Same rule in a window and in full screen.
@@ -34,10 +43,10 @@ impl IptiviApp {
             && let Some(left) = self.mpv.as_ref().and_then(|m| m.pause_left())
         {
             let text = match left {
-                PauseLeft::Unknown => "Пауза: запись для продолжения идёт".to_string(),
+                PauseLeft::Unknown => "Пауза: эфир сохраняется, можно продолжить".to_string(),
                 PauseLeft::Secs(s) => format!("Пауза: можно стоять ещё около {}", duration_words(s)),
                 PauseLeft::Full => {
-                    "Память паузы заполнена: после «Продолжить» запись дойдёт до конца, потом включится прямой эфир"
+                    "Место для паузы заполнено: после «Продолжить» сохранённое досмотрится до конца, потом включится прямой эфир"
                         .to_string()
                 }
             };
@@ -69,30 +78,31 @@ impl IptiviApp {
         let k = self.ui_k;
         let size = |v: f32| (v * k).round() as u32;
         let title = match (&self.archive_ctx, &now_p) {
-            (Some((_, p)), _) if self.is_playing_archive => format!("Запись: {}", p.title),
+            (Some((_, p)), _) if self.is_playing_archive => format!("Архив: {}", p.title),
             (_, Some(p)) => format!("Сейчас: {}", p.title),
             _ => subtitle_fallback(&self.status_msg, &ch.group_title, &ch.name),
         };
         let (note, warn) = self.caption_note(ch, next_p, Self::now_ts());
+        // The channel name is never smaller than the line about the programme (it was 20 against 30).
         let mut lines = vec![
             CaptionLine {
                 text: ch.name.clone(),
-                size: size(20.0),
-                color: "E1D5CB",
+                size: size(NAME_PX),
+                color: ASS_WHITE,
                 bold: true,
             },
             CaptionLine {
                 text: title,
-                size: size(30.0),
-                color: "FFFFFF",
+                size: size(PROGRAMME_PX),
+                color: ASS_MUTED,
                 bold: true,
             },
         ];
         if !note.is_empty() {
             lines.push(CaptionLine {
                 text: note,
-                size: size(21.0),
-                color: if warn { "24BFFB" } else { "E1D5CB" },
+                size: size(NOTE_PX),
+                color: if warn { ASS_WARN } else { ASS_MUTED },
                 bold: false,
             });
         }
@@ -145,7 +155,20 @@ impl IptiviApp {
 
 #[cfg(test)]
 mod tests {
-    use super::captions_wanted;
+    use super::*;
+
+    /// A theme colour 0xRRGGBB written the way ASS wants it ("BBGGRR").
+    fn ass_bgr(hex: u32) -> String {
+        format!("{:02X}{:02X}{:02X}", hex & 255, hex >> 8 & 255, hex >> 16 & 255)
+    }
+
+    #[test]
+    fn caption_colours_follow_the_theme_and_the_name_is_not_the_smaller_line() {
+        assert_eq!(ASS_MUTED, ass_bgr(crate::theme::TEXT_MUTED));
+        assert_eq!(ASS_WARN, ass_bgr(crate::theme::PAUSE));
+        assert_eq!(ASS_WHITE, "FFFFFF");
+        const { assert!(NAME_PX >= PROGRAMME_PX && NAME_PX >= NOTE_PX) };
+    }
 
     #[test]
     fn captions_follow_the_controls_and_stay_for_pause_and_trouble() {

@@ -144,7 +144,7 @@ impl IptiviApp {
             return;
         }
         if ch.catchup_days > 0 && wall < now - (ch.catchup_days as i64) * 86_400 {
-            self.show_hint(&format!("Запись хранится {} дн.: дальше назад нельзя", ch.catchup_days));
+            self.show_hint(&format!("Архив хранится {} дн.: дальше назад нельзя", ch.catchup_days));
             return;
         }
         let prog = self.programme_at(ch, wall);
@@ -221,7 +221,7 @@ impl IptiviApp {
                 None if !super::habits::reachable(&ch_url) => {
                     Err("Нет интернета: проверьте подключение к сети".to_string())
                 }
-                None => Err("Провайдер не отдаёт запись на это время".to_string()),
+                None => Err("Провайдер не отдаёт архив на это время".to_string()),
             };
             // A newer request replaces this one (compared under the lock, so a cancel cannot slip in between).
             if let Ok(mut g) = slot.lock()

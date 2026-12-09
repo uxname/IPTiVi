@@ -3,6 +3,8 @@
 //! name and kind visible, so nobody has to guess what they are watching.
 
 use super::*;
+use crate::theme;
+
 /// A first name for a list nobody named: the file name for a local file, else "Мои каналы".
 /// (Never taken from the web address: it is the provider's site and may contain a secret.)
 pub(super) fn catalog_name_from_location(loc: &str) -> String {
@@ -79,6 +81,12 @@ impl IptiviApp {
     /// Loads the channels of the active catalog. Everything else (home, search, groups, guide)
     /// works on `self.channels`, so it automatically stays inside one catalog.
     pub(super) fn reload_channels(&mut self) {
+        // A refreshed list can give the same channels new ids: find the playing one again by its address.
+        let playing_url = self.selected_channel().map(|c| c.url.clone());
+        let prev_url = self
+            .prev_channel_id
+            .and_then(|id| self.channels.iter().find(|c| c.id == id))
+            .map(|c| c.url.clone());
         if let Ok(guard) = self.db.lock() {
             self.sources = guard.list_sources().unwrap_or_default();
             if let Some((pid, _)) = self.pending_delete {
@@ -91,6 +99,15 @@ impl IptiviApp {
                 self.active_catalog = self.sources.first().map(|s| s.id);
             }
             self.channels = guard.load_channels(self.active_catalog).unwrap_or_default();
+        }
+        let find = |url: Option<String>, channels: &[Channel]| {
+            url.and_then(|u| channels.iter().find(|c| c.url == u)).map(|c| c.id)
+        };
+        if let Some(id) = find(playing_url, &self.channels) {
+            self.selected_channel_id = Some(id);
+        }
+        if let Some(id) = find(prev_url, &self.channels) {
+            self.prev_channel_id = Some(id);
         }
         // No "all channels" list: favorites if there are any, otherwise the choice of a group.
         let has_favorites = self.channels.iter().any(|c| c.is_favorite);
@@ -172,7 +189,6 @@ impl IptiviApp {
 
     /// Settings card: the lists of channels, "choose", "edit" and the two ways to add one.
     pub(super) fn render_catalogs_settings(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let form_shown = self.sources.is_empty() || self.editing_catalog.is_some() || self.add_form_open;
         settings_card("Списки каналов")
             .child(div().text_lg().text_color(rgb(HINT)).child(if self.sources.is_empty() {
                 "Пока нет ни одного списка. Ссылку на список каналов даёт ваш провайдер."
@@ -191,9 +207,9 @@ impl IptiviApp {
                     .px_5()
                     .py_3()
                     .rounded_xl()
-                    .bg(if active { rgb(0x13243D) } else { rgb(0x161D29) })
-                    .border_1()
-                    .border_color(if active { rgb(0x2563EB) } else { rgb(0x1F2735) })
+                    .bg(rgb(theme::RAISED))
+                    .border_2()
+                    .border_color(if active { rgb(theme::LIVE) } else { rgb(theme::RAISED) })
                     .child(
                         div()
                             .flex_1()
@@ -204,11 +220,16 @@ impl IptiviApp {
                                 div()
                                     .text_xl()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0xF8FAFC))
+                                    .text_color(rgb(theme::TEXT))
                                     .child(Self::catalog_title(src)),
                             )
                             .when(active, |d| {
-                                d.child(div().text_base().text_color(rgb(0x7DD3FC)).child("▶ Сейчас смотрите"))
+                                d.child(
+                                    div()
+                                        .text_base()
+                                        .text_color(rgb(theme::LIVE))
+                                        .child("▶ Сейчас смотрите"),
+                                )
                             }),
                     )
                     .child(
@@ -250,14 +271,21 @@ impl IptiviApp {
                             cx.notify();
                         }),
                     ))
-                    .when(!form_shown, |d| {
+                    // Both buttons stay in place; the form opens below them and the same button closes it.
+                    .when(!self.sources.is_empty() && self.editing_catalog.is_none(), |d| {
                         d.child(big_btn(
-                            "Ввести ссылку вручную",
+                            if self.add_form_open {
+                                "Скрыть ввод ссылки"
+                            } else {
+                                "Ввести ссылку вручную"
+                            },
                             false,
                             cx.listener(|this, _, _, cx| {
-                                this.add_form_open = true;
+                                this.add_form_open = !this.add_form_open;
                                 this.settings_notice = None;
-                                this.settings_scroll.scroll_to_item(1);
+                                if this.add_form_open {
+                                    this.settings_scroll.scroll_to_item(1);
+                                }
                                 cx.notify();
                             }),
                         ))
@@ -279,8 +307,8 @@ impl IptiviApp {
             .px_5()
             .py_3()
             .rounded_xl()
-            .bg(rgb(0x161D29))
-            .hover(|s| s.bg(rgb(0x1E2738)))
+            .bg(rgb(theme::RAISED))
+            .hover(|s| s.bg(rgb(theme::RAISED_HOVER)))
             .cursor_pointer()
             .flex()
             .items_center()
@@ -296,7 +324,7 @@ impl IptiviApp {
                         div()
                             .text_lg()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xF8FAFC))
+                            .text_color(rgb(theme::TEXT))
                             .child(title),
                     )
                     .child(div().text_base().text_color(rgb(HINT)).child(hint)),
@@ -307,7 +335,7 @@ impl IptiviApp {
                     .whitespace_nowrap()
                     .text_lg()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(0x7DD3FC))
+                    .text_color(rgb(theme::LIVE))
                     .child(if open {
                         "Скрыть ▲"
                     } else {
@@ -318,18 +346,13 @@ impl IptiviApp {
 
     /// The unfolded list of channel groups: one line with a check box per group.
     pub(super) fn render_groups_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        // Two columns when the settings column is wide enough (it is at most 1100 px times the scale).
-        let two = self.last_win_w >= 1100.0 * self.ui_k;
+        // Two columns when the card is wide enough, counted in scale-1 pixels: it is at most 760 px wide there
+        // and everything inside is in rem. (A test "window >= N x scale" fails on a big scale, e.g. on a 4K TV.)
+        let two = self.last_win_w / self.ui_k >= 700.0;
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                div()
-                    .text_base()
-                    .text_color(rgb(HINT))
-                    .child("Уберите галочку, и группа пропадёт из списка каналов. Нажмите ещё раз, чтобы вернуть."),
-            )
             .child(
                 div()
                     .flex()
@@ -343,8 +366,8 @@ impl IptiviApp {
                                 .px_4()
                                 .py_2()
                                 .rounded_lg()
-                                .bg(rgb(0x161D29))
-                                .hover(|s| s.bg(rgb(0x1E2738)))
+                                .bg(rgb(theme::RAISED))
+                                .hover(|s| s.bg(rgb(theme::RAISED_HOVER)))
                                 .cursor_pointer()
                                 .flex()
                                 .items_center()
@@ -363,14 +386,18 @@ impl IptiviApp {
                                         .flex_shrink_0()
                                         .rounded_md()
                                         .border_2()
-                                        .border_color(if shown { rgb(0x059669) } else { rgb(0x64748B) })
-                                        .bg(if shown { rgb(0x059669) } else { rgb(0x0B0E14) })
+                                        .border_color(if shown {
+                                            rgb(theme::OK_FILL)
+                                        } else {
+                                            rgb(theme::LINE_CONTROL)
+                                        })
+                                        .bg(if shown { rgb(theme::OK_FILL) } else { rgb(theme::BG) })
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .text_lg()
                                         .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(rgb(0xFFFFFF))
+                                        .text_color(rgb(theme::TEXT))
                                         .child(if shown { "✓" } else { "" }),
                                 )
                                 .child(
@@ -378,7 +405,7 @@ impl IptiviApp {
                                         .flex_1()
                                         .min_w_0()
                                         .text_lg()
-                                        .text_color(if shown { rgb(0xF8FAFC) } else { rgb(0xC0C8D2) })
+                                        .text_color(if shown { rgb(theme::TEXT) } else { rgb(HINT) })
                                         .child({
                                             // Providers send "новости": show it with a capital letter.
                                             let mut cs = gname.chars();
@@ -400,20 +427,21 @@ impl IptiviApp {
 }
 
 /// Light grey for explanations: readable on the dark background from a sofa.
-pub(super) const HINT: u32 = 0xC0C8D2;
+pub(super) const HINT: u32 = theme::TEXT_MUTED;
 
 /// One settings section: a big title over a thin line, then its rows.
 pub(super) fn settings_card(title: &'static str) -> gpui::Div {
     div()
         .w_full()
-        // 1100 px at scale 1; rem follows ui_k, so the column grows on a TV (w_full keeps it inside the window).
-        .max_w(gpui::rems(1100.0 / 16.0))
+        // 760 px at scale 1 (about 1150 at 1.5); rem follows ui_k, w_full keeps it inside the window.
+        // Narrow on purpose: a label and its switch must not drift 1300 px apart on a wide screen.
+        .max_w(gpui::rems(760.0 / 16.0))
         .flex_shrink_0()
         .p_6()
         .rounded_2xl()
-        .bg(rgb(0x111620))
+        .bg(rgb(theme::SURFACE))
         .border_1()
-        .border_color(rgb(0x1F2735))
+        .border_color(rgb(theme::LINE_SOFT))
         .flex()
         .flex_col()
         .gap_4()
@@ -421,10 +449,10 @@ pub(super) fn settings_card(title: &'static str) -> gpui::Div {
             div()
                 .pb_3()
                 .border_b_1()
-                .border_color(rgb(0x2A3446))
+                .border_color(rgb(theme::LINE_SOFT))
                 .text_2xl()
                 .font_weight(gpui::FontWeight::BOLD)
-                .text_color(rgb(0xF8FAFC))
+                .text_color(rgb(theme::TEXT))
                 .child(title),
         )
 }
@@ -446,13 +474,16 @@ pub(super) fn big_btn(
         .whitespace_nowrap()
         .text_lg()
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(rgb(0xFFFFFF))
+        .text_color(rgb(theme::TEXT))
         .cursor_pointer()
-        .when(filled, |d| d.bg(rgb(0x2563EB)).hover(|s| s.bg(rgb(0x3B82F6))))
+        .when(filled, |d| {
+            d.bg(rgb(theme::ACTION)).hover(|s| s.bg(rgb(theme::ACTION_HOVER)))
+        })
+        // Outlined: the frame is 3:1 against the card (LINE_CONTROL).
         .when(!filled, |d| {
             d.border_2()
-                .border_color(rgb(0x475569))
-                .hover(|s| s.bg(rgb(0x1E2738)).border_color(rgb(0x94A3B8)))
+                .border_color(rgb(theme::LINE_CONTROL))
+                .hover(|s| s.bg(rgb(theme::RAISED)).border_color(rgb(theme::TEXT_MUTED)))
         })
         .on_mouse_down(MouseButton::Left, handler)
         .child(label.into())

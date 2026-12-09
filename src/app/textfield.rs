@@ -166,7 +166,7 @@ impl Element for TextField {
                 let _ = shaped.paint(origin, line_h, TextAlign::Left, None, window, cx);
                 if self.focused {
                     let caret = Bounds::new(point(origin.x + caret_x, bounds.origin.y), size(px(2.), line_h));
-                    window.paint_quad(gpui::PaintQuad::new(caret).background(rgb(0xF8FAFC)));
+                    window.paint_quad(gpui::PaintQuad::new(caret).background(rgb(crate::theme::TEXT)));
                 }
             },
         );

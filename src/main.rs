@@ -17,6 +17,7 @@ mod reserve;
 mod search;
 mod single_instance;
 mod textedit;
+mod theme;
 mod xmltv;
 
 use app::IptiviApp;
@@ -176,6 +177,8 @@ fn main() {
     // Without an explicit --size the window opens maximized (not full screen).
     let mut size_given = false;
     let mut init_view: Option<&'static str> = None;
+    // --ui-scale <1.0..2.0>: the viewer's size multiplier for this run only (for screenshots; not saved).
+    let mut ui_scale_arg: Option<f32> = None;
     let mut i = 1;
     while i < args.len() {
         if args[i] == "--size" && i + 1 < args.len() {
@@ -186,6 +189,13 @@ fn main() {
                 win_h = h.max(480.0);
                 size_given = true;
             }
+            i += 2;
+        } else if args[i] == "--ui-scale" && i + 1 < args.len() {
+            ui_scale_arg = args[i + 1]
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(1.0, 2.0));
             i += 2;
         } else if args[i] == "--view" && i + 1 < args.len() {
             init_view = match args[i + 1].as_str() {
@@ -206,6 +216,7 @@ fn main() {
                 "player" => Some("player"),
                 "player-pause" => Some("player-pause"),
                 "player-full" => Some("player-full"),
+                "player-drawer" => Some("player-drawer"),
                 // IPTIVI_SEARCH=<text> [IPTIVI_SEARCH_SCOPE=group]: the channel list with a query typed.
                 "search" => Some("search"),
                 // IPTIVI_RESERVE_STATE=fill|run|offer chooses what the reserve screen shows.
@@ -252,7 +263,7 @@ fn main() {
             },
             move |window, cx| {
                 let guard = guard_clone.lock().ok().and_then(|mut g| g.take());
-                let app = cx.new(|cx| IptiviApp::new(window, cx, db_clone, guard, init_view));
+                let app = cx.new(|cx| IptiviApp::new(window, cx, db_clone, guard, init_view, ui_scale_arg));
                 // Stop mpv before the window goes away: its render thread crashed on a dead X window.
                 let handle = app.clone();
                 window.on_window_should_close(cx, move |_, cx| {

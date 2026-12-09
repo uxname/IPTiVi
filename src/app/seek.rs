@@ -4,12 +4,13 @@ pub(super) fn format_signed_delta(delta_secs: i64) -> String {
     let h = abs / 3600;
     let m = (abs % 3600) / 60;
     let s = abs % 60;
+    // short units glued to the numbers with a non-breaking space
     if h > 0 {
-        format!("{sign}{h}ч {m:02}м")
+        format!("{sign}{h}\u{a0}ч {m}\u{a0}мин")
     } else if m > 0 {
-        format!("{sign}{m}м {s:02}с")
+        format!("{sign}{m}\u{a0}мин {s}\u{a0}с")
     } else {
-        format!("{sign}{s}с")
+        format!("{sign}{s}\u{a0}с")
     }
 }
 
@@ -112,6 +113,13 @@ pub(super) fn live_button(has_channel: bool, behind: Option<i64>) -> LiveButton 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_time_difference_uses_short_units() {
+        assert_eq!(format_signed_delta(-95), "−1\u{a0}мин 35\u{a0}с");
+        assert_eq!(format_signed_delta(42), "+42\u{a0}с");
+        assert_eq!(format_signed_delta(3600 + 5 * 60), "+1\u{a0}ч 5\u{a0}мин");
+    }
 
     #[test]
     fn rewind_buttons_follow_the_rules() {

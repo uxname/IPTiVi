@@ -1,5 +1,6 @@
 use super::*;
 use crate::home;
+use crate::theme as t;
 
 /// Scrolls by whole rows of `pitch` px and lands exactly on a row top.
 fn rows_by(h: &ScrollHandle, dy: f32, pitch: f32) {
@@ -89,7 +90,9 @@ impl IptiviApp {
         let button_h = 44.0 * k;
         // the column gap is `gap_2` (rem), so it follows the interface scale on every screen
         let gap = 8.0 * self.ui_k;
-        let track_h = (view_h - 2.0 * button_h - 2.0 * gap).max(40.0);
+        // The lower button keeps clear of the window edge (a shaky pointer must not slip off the screen).
+        let edge = 14.0 * k;
+        let track_h = (view_h - 2.0 * button_h - 2.0 * gap - edge).max(40.0);
         let thumb_h = (track_h * view_h / (view_h + max_y)).clamp(36.0, track_h);
         let thumb_top = (off_y / max_y).clamp(0.0, 1.0) * (track_h - thumb_h).max(0.0);
         let page = (view_h * 0.8).max(200.0);
@@ -106,9 +109,10 @@ impl IptiviApp {
                 .justify_center()
                 .text_2xl()
                 .font_weight(gpui::FontWeight::BOLD)
-                .bg(if can { rgb(0x334155) } else { rgb(0x1B2434) })
-                .text_color(if can { rgb(0xFFFFFF) } else { rgb(0x475569) })
-                .when(can, |d| d.cursor_pointer().hover(|s| s.bg(rgb(0x475569))))
+                // A button that cannot move now stays in its place, quieter (but still 3:1 against the panel).
+                .bg(if can { rgb(t::RAISED_HOVER) } else { rgb(t::SURFACE) })
+                .text_color(if can { rgb(t::TEXT) } else { rgb(t::DISABLED) })
+                .when(can, |d| d.cursor_pointer().hover(|s| s.bg(rgb(t::RAISED))))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |_, _, _, cx| {
@@ -133,7 +137,7 @@ impl IptiviApp {
             .flex_shrink_0()
             .flex()
             .justify_center()
-            .hover(|s| s.bg(rgb(0x161D29)))
+            .hover(|s| s.bg(rgb(t::RAISED)))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -155,7 +159,7 @@ impl IptiviApp {
                     .w(px(14.0 * k))
                     .h_full()
                     .rounded_full()
-                    .bg(rgb(0x161D29))
+                    .bg(rgb(t::RAISED))
                     .child(
                         div()
                             .absolute()
@@ -163,7 +167,7 @@ impl IptiviApp {
                             .w_full()
                             .h(px(thumb_h))
                             .rounded_full()
-                            .bg(rgb(0x94A3B8)),
+                            .bg(rgb(t::TEXT_DIM)),
                     ),
             );
         div()
@@ -171,6 +175,7 @@ impl IptiviApp {
             .top_0()
             .right(px(4.0))
             .h(px(view_h))
+            .pb(px(edge))
             .block_mouse_except_scroll()
             .flex()
             .flex_col()

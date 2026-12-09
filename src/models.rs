@@ -111,7 +111,7 @@ impl CatalogKind {
 }
 
 /// Persistent user preferences.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppSettings {
     pub last_channel_id: Option<i64>,
     pub volume: i32,
@@ -124,6 +124,12 @@ pub struct AppSettings {
     pub reserve_minutes: u32,
     /// Show the panel and captions for a few seconds after a channel change.
     pub show_osd_on_switch: bool,
+    /// Viewer's interface size multiplier, 1.0..2.0 (see `app/scale.rs`).
+    pub ui_scale: f32,
+    /// "Don't hide the panel".
+    pub keep_panel: bool,
+    /// "Less motion".
+    pub reduce_motion: bool,
 }
 
 impl Default for AppSettings {
@@ -137,6 +143,9 @@ impl Default for AppSettings {
             auto_refresh_hours: 24,
             reserve_minutes: 0,
             show_osd_on_switch: true,
+            ui_scale: 1.0,
+            keep_panel: false,
+            reduce_motion: false,
         }
     }
 }

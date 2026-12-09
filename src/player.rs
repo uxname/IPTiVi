@@ -16,7 +16,7 @@ use x11rb::rust_connection::RustConnection;
 /// render hardware-decoded video (VA-API/VDPAU) zero-copy via `wid` without
 /// transparent-window flicker or CPU frame copying.
 /// x, y, width, height, clipped flag, bottom clip (last applied bounds of the video window).
-type SurfaceBounds = (i32, i32, u32, u32, bool, u32);
+type SurfaceBounds = (i32, i32, u32, u32, bool, u32, u32);
 
 pub struct X11VideoSurface {
     conn: RustConnection,
@@ -107,10 +107,11 @@ impl X11VideoSurface {
         self.child_win as i64
     }
 
-    /// `clip_bottom` cuts that many pixels off the bottom of the visible picture, so the
-    /// interface underneath (the control bar in full screen) shows through the video window.
-    pub fn set_bounds(&self, x: i32, y: i32, width: u32, height: u32, visible: bool, clip_bottom: u32) {
-        let next = (x, y, width, height, visible, clip_bottom);
+    /// `clip` = (bottom, left): cut that many pixels off the bottom / left of the visible picture, so the
+    /// interface underneath (the control bar, the channel drawer in full screen) shows through the video window.
+    pub fn set_bounds(&self, x: i32, y: i32, width: u32, height: u32, visible: bool, clip: (u32, u32)) {
+        let (clip_bottom, clip_left) = clip;
+        let next = (x, y, width, height, visible, clip_bottom, clip_left);
         if let Ok(mut guard) = self.last_bounds.lock() {
             if *guard == Some(next) {
                 return;
@@ -122,11 +123,12 @@ impl X11VideoSurface {
             let aux = ConfigureWindowAux::new().x(x).y(y).width(width).height(height);
             let _ = self.conn.configure_window(self.child_win, &aux);
             let keep = height.saturating_sub(clip_bottom);
-            if clip_bottom > 0 && keep > 0 {
+            let shown_w = width.saturating_sub(clip_left);
+            if (clip_bottom > 0 || clip_left > 0) && keep > 0 && shown_w > 0 {
                 let rect = x11rb::protocol::xproto::Rectangle {
-                    x: 0,
+                    x: clip_left.min(i16::MAX as u32) as i16,
                     y: 0,
-                    width: width.min(u16::MAX as u32) as u16,
+                    width: shown_w.min(u16::MAX as u32) as u16,
                     height: keep.min(u16::MAX as u32) as u16,
                 };
                 let _ = shape::rectangles(
@@ -796,7 +798,7 @@ impl MpvEngine {
         let pic_h = (hf - mt as f32 - bottom as f32).max(hf * 0.3);
         let line_h: f32 = lines.iter().map(|l| l.size as f32 * scale * 1.25).sum();
         // A plain dark panel under the text, the full width of the picture: one event, drawn once.
-        let pad = 26.0 * ke;
+        let pad = 18.0 * ke;
         let panel_h = (line_h + 2.0 * pad).min(pic_h);
         let top = hf - bottom as f32 - panel_h;
         // The panel runs down to the bottom of the canvas: in full screen the control bar hides its lower
@@ -868,9 +870,8 @@ impl MpvEngine {
         let (bar_w, bar_h) = (520.0, 10.0);
         let (x0, y0) = (640.0 - bar_w / 2.0, 430.0);
         let text = format!(
-            "{{\\an5\\pos(640,300)\\fs46\\b1\\c&HFFFFFF&\\3c&H000000&\\bord3\\shad1}}Копим запас\\N\
-             {{\\fs84}}{} из {}\\N\
-             {{\\fs30\\b0\\bord2}}Enter — начать сейчас",
+            "{{\\an5\\pos(640,300)\\fs46\\b1\\c&HFFFFFF&\\3c&H000000&\\bord3\\shad1}}Запас копится\\N\
+             {{\\fs84}}{} из {}",
             crate::reserve::clock(have),
             crate::reserve::clock(goal),
         );

@@ -287,7 +287,7 @@ impl Database {
             .optional()
             .map_err(|e| format!("Query source failed: {e}"))?;
         if clash.is_some() {
-            return Err("Каталог с таким адресом уже есть".to_string());
+            return Err("Список с такой ссылкой уже есть".to_string());
         }
         self.conn
             .execute(
@@ -857,6 +857,15 @@ impl Database {
                         }
                     }
                     "show_osd_on_switch" => s.show_osd_on_switch = row.1 != "false",
+                    "ui_scale" => {
+                        if let Ok(v) = row.1.parse::<f32>()
+                            && (1.0..=2.0).contains(&v)
+                        {
+                            s.ui_scale = v;
+                        }
+                    }
+                    "keep_panel" => s.keep_panel = row.1 == "true",
+                    "reduce_motion" => s.reduce_motion = row.1 == "true",
                     _ => {}
                 }
             }
@@ -1150,6 +1159,20 @@ mod tests {
         assert!(db.update_source(b, "B", "http://new/p.m3u", "").is_err());
         // the old address is free again
         db.update_source(b, "B", "http://a/p.m3u", "").unwrap();
+    }
+
+    #[test]
+    fn scale_and_comfort_settings_have_defaults_and_are_validated() {
+        let db = Database::open_in_memory().unwrap();
+        let s = db.load_settings();
+        assert_eq!((s.ui_scale, s.keep_panel, s.reduce_motion), (1.0, false, false));
+        db.save_setting("ui_scale", "1.35").unwrap();
+        db.save_setting("keep_panel", "true").unwrap();
+        db.save_setting("reduce_motion", "true").unwrap();
+        let s = db.load_settings();
+        assert_eq!((s.ui_scale, s.keep_panel, s.reduce_motion), (1.35, true, true));
+        db.save_setting("ui_scale", "9").unwrap(); // a hand-edited value out of range is ignored
+        assert_eq!(db.load_settings().ui_scale, 1.0);
     }
 
     #[test]

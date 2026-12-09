@@ -1,9 +1,11 @@
 //! Reserve viewing in the app: the choice (saved, or for this channel only), the first fill, the offer to turn
 //! it on when the picture keeps freezing, and the words about it. The rules are in `crate::reserve`.
 
+use super::bar_timeline::TOP_ROWS_H;
 use super::*;
 use crate::player::Profile;
 use crate::reserve::{self, Trend};
+use crate::theme;
 
 impl IptiviApp {
     fn reserve_now_s(&self) -> f64 {
@@ -111,7 +113,7 @@ impl IptiviApp {
     /// Key R, the offer: on for this channel only (the saved value is not touched).
     pub(super) fn reserve_toggle_temp(&mut self) {
         if self.is_playing_archive {
-            self.show_hint("Запас нужен для прямого эфира; в записи он не нужен");
+            self.show_hint("Запас нужен для прямого эфира; в архиве он не нужен");
             return;
         }
         if self.reserve_effective_minutes() > 0 {
@@ -154,8 +156,9 @@ impl IptiviApp {
 
     /// Every poll (twice a second). Returns true when the screen must be redrawn.
     pub(super) fn poll_reserve(&mut self) -> bool {
+        let panel_changed = self.keep_panel_alive();
         let Some(mpv) = self.mpv.clone() else {
-            return false;
+            return panel_changed;
         };
         let now = self.reserve_now_s();
         let waiting = self.last_buffering;
@@ -163,7 +166,7 @@ impl IptiviApp {
         let own_fill = self.reserve_filling;
         let countable = !self.is_playing_archive && !self.paused && !in_grace && !own_fill && !self.last_reconnecting;
         self.reserve_stalls.feed(now, waiting, countable);
-        let mut changed = false;
+        let mut changed = panel_changed;
 
         let secs = self.reserve_secs_now();
         if self.reserve_active() {
@@ -248,22 +251,50 @@ impl IptiviApp {
         changed
     }
 
-    /// "Копим запас · …" text for the bar while the first fill runs.
+    /// "Запас копится — подождите около 2 минут" for the bar while the first fill runs.
     fn reserve_fill_text(&self) -> String {
         let secs = self.reserve_secs_now() as u64;
         let goal = self.reserve_depth(self.reserve_effective_minutes()).secs.max(1);
         let left = goal.saturating_sub(secs);
         format!(
-            "Копим запас — подождите около {}",
+            "Запас копится — подождите около {}",
             if left < 60 {
                 "минуты".to_string()
             } else {
-                reserve::minutes_words(left.div_ceil(60))
+                reserve::minutes_after_about(left.div_ceil(60))
             }
         )
     }
 
-    /// Strip over the top row of the bottom bar: the offer, or the first fill with its two buttons.
+    /// A button of the notice strip: as high as the buttons of the bar (46), bright when it is the main one.
+    fn notice_btn(
+        &self,
+        label: &'static str,
+        main: bool,
+        handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
+    ) -> gpui::AnyElement {
+        div()
+            .h(self.u(46.0))
+            .px_5()
+            .flex_shrink_0()
+            .rounded_full()
+            .flex()
+            .items_center()
+            .whitespace_nowrap()
+            .text_base()
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .bg(rgb(if main { theme::ACTION } else { theme::RAISED }))
+            .hover(|s| s.bg(rgb(if main { theme::ACTION_HOVER } else { theme::RAISED_HOVER })))
+            .border_1()
+            .border_color(rgb(if main { theme::ACTION } else { theme::LINE_CONTROL }))
+            .text_color(rgb(if main { 0xFFFFFF } else { theme::TEXT }))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, handler)
+            .child(label)
+            .into_any_element()
+    }
+
+    /// Strip over the two upper rows of the bottom bar: the offer, or the first fill with its two buttons.
     pub(super) fn reserve_bar_notice(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let row = |text: String, a: gpui::AnyElement, b: gpui::AnyElement| {
             div()
@@ -271,96 +302,81 @@ impl IptiviApp {
                 .top_0()
                 .left_0()
                 .w_full()
-                .h(self.u(40.0))
+                .h(self.u(TOP_ROWS_H))
                 .px_4()
-                .bg(rgb(0x1B2434))
+                .bg(rgb(theme::RAISED))
                 .border_b_1()
-                .border_color(rgb(0x2A3446))
+                .border_color(rgb(theme::LINE_SOFT))
                 .flex()
                 .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_ellipsis()
-                        .text_base()
-                        .text_color(rgb(0xF8FAFC))
-                        .child(text),
-                )
-                // Smaller text: the buttons must not touch the edges of the strip.
-                .child(div().text_sm().child(a))
-                .child(div().text_sm().child(b))
+                .gap_4()
+                // The buttons stand right after the words, not at the far edge.
+                .child(div().min_w_0().text_base().text_color(rgb(theme::TEXT)).child(text))
+                .child(a)
+                .child(b)
                 .into_any_element()
         };
         if self.reserve_filling && self.reserve_active() {
             return Some(row(
                 self.reserve_fill_text(),
-                self.pill_btn(
+                self.notice_btn(
                     "Начать сейчас",
                     true,
                     cx.listener(|this, _, _, cx| {
                         this.reserve_start_now();
                         cx.notify();
                     }),
-                )
-                .into_any_element(),
-                self.pill_btn(
+                ),
+                self.notice_btn(
                     "Выключить запас",
                     false,
                     cx.listener(|this, _, _, cx| {
                         this.reserve_toggle_temp();
                         cx.notify();
                     }),
-                )
-                .into_any_element(),
+                ),
             ));
         }
         if self.reserve_offer {
             let minutes = reserve::OFFER_MINUTES.max(self.reserve_minutes);
             return Some(row(
                 format!(
-                    "Видео подвисает. Накопить запас на {}?",
-                    reserve::minutes_words(u64::from(minutes))
+                    "Видео подвисает. Накопить запас на {}? Видео остановится, придётся подождать",
+                    reserve::minutes_short(u64::from(minutes))
                 ),
-                self.pill_btn(
+                self.notice_btn(
                     "Включить",
                     true,
                     cx.listener(|this, _, _, cx| {
                         this.reserve_accept_offer();
                         cx.notify();
                     }),
-                )
-                .into_any_element(),
-                self.pill_btn(
+                ),
+                self.notice_btn(
                     "Не сейчас",
                     false,
                     cx.listener(|this, _, _, cx| {
                         this.reserve_decline_offer();
                         cx.notify();
                     }),
-                )
-                .into_any_element(),
+                ),
             ));
         }
         None
     }
 
-    /// The label of the mode badge while the reserve plays: "↑ 2:40" (it grows), "↓ 1:10" (it melts).
+    /// The label of the status pill while the reserve plays: "Запас 2 мин 40 с".
     pub(super) fn reserve_badge(&self) -> Option<String> {
         if !self.reserve_active() || self.reserve_filling || self.paused {
             return None;
         }
-        let secs = self.reserve_secs_now().round() as u64;
-        let arrow = match self.reserve_trend {
-            Trend::Up => "↑ ",
-            Trend::Down => "↓ ",
-            Trend::Flat => "",
-        };
-        Some(format!("{arrow}{}", reserve::clock(secs)))
+        Some(format!(
+            "Запас {}",
+            reserve::spoken(self.reserve_secs_now().round() as u64)
+        ))
     }
 
-    /// The caption line about the reserve ("Запас 2:40 ↑"); the bool asks for the warning colour.
+    /// The caption line about the reserve ("Запас 2 мин 40 с ↑"); the bool asks for the warning colour.
     pub(super) fn reserve_caption(&self) -> Option<(String, bool)> {
         if !self.reserve_active() || self.reserve_filling {
             return None;
@@ -372,7 +388,7 @@ impl IptiviApp {
             Trend::Flat => "",
         };
         Some((
-            format!("Запас {}{arrow}", reserve::clock(secs)),
+            format!("Запас {}{arrow}", reserve::spoken(secs)),
             secs < 20 && self.reserve_trend == Trend::Down,
         ))
     }
@@ -381,9 +397,10 @@ impl IptiviApp {
     pub(super) fn render_reserve_card(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let current = self.reserve_minutes;
         let mut row = div().flex().flex_wrap().gap_3();
-        for (m, label) in reserve::PRESETS
-            .into_iter()
-            .zip(["Выключено", "1 мин", "3 мин", "10 мин", "30 мин"])
+        for (m, label) in
+            reserve::PRESETS
+                .into_iter()
+                .zip(["Выключено", "1\u{a0}мин", "3\u{a0}мин", "10\u{a0}мин", "30\u{a0}мин"])
         {
             row = row.child(choice_btn(
                 label,
@@ -394,24 +411,24 @@ impl IptiviApp {
                 }),
             ));
         }
-        let mut card = settings_card("Запас просмотра при плохом интернете").child(row);
+        let mut card = settings_card("Если интернет плохой").child(row);
         if current == 0 {
             card = card.child(
                 div()
                     .text_base()
                     .text_color(rgb(HINT))
-                    .child("Если картинка часто зависает, плеер предложит накопить запас. Сейчас он выключен."),
+                    .child("Если видео часто зависает, IPTiVi предложит накопить запас. Сейчас запас выключен."),
             );
         } else {
             let d = self.reserve_depth(current);
             let mut text = format!(
-                "Плеер сначала копит запас: {} ждать, потом смотрите без подвисаний. Запас копится столько же минут, сколько вы ждёте; передача идёт с отставанием от эфира.",
-                reserve::minutes_words(u64::from(current))
+                "Перед просмотром придётся подождать {}, зато картинка не будет зависать. IPTiVi сначала копит запас, потом показывает передачу с небольшим отставанием от эфира.",
+                crate::home::duration_words(i64::from(current) * 60)
             );
             if d.clamped {
                 text.push_str(&format!(
-                    " При вашем свободном месте на диске доступно {} (при потоке 5 Мбит/с).",
-                    reserve::minutes_words(d.secs / 60)
+                    " На вашем диске хватит места на {} (при потоке 5\u{a0}Мбит/с).",
+                    crate::home::duration_words(i64::try_from(d.secs).unwrap_or(0) / 60 * 60)
                 ));
             }
             card = card.child(div().text_base().text_color(rgb(HINT)).child(text));

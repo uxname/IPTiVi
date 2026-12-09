@@ -37,8 +37,9 @@ impl IptiviApp {
             mpv.play_debounced(ch.url.clone());
             self.probe_live_anchor(&ch);
         }
-        if self.show_osd_on_switch {
-            self.trigger_auto_osd(5);
+        // A panel that is up (also one held by a pause) goes on for the usual time.
+        if self.show_osd_on_switch || self.osd_visible {
+            self.trigger_auto_osd(OSD_MIN_SECS);
         }
         if !ch.tvg_logo.is_empty() {
             let cache = Arc::clone(&self.logo_cache);
@@ -83,6 +84,7 @@ impl IptiviApp {
             });
             self.paused = mpv.toggle_pause_timeshift();
             self.status_msg = "Пауза: можно перемотать назад".to_string();
+            self.trigger_auto_osd(OSD_MIN_SECS); // held while the pause lasts
             return;
         }
         let elapsed = now - self.pause_started_ts.take().unwrap_or(now);
@@ -90,6 +92,7 @@ impl IptiviApp {
         let (_, _, buffered) = mpv.playback_progress();
         self.paused = mpv.toggle_pause_timeshift();
         self.status_msg = "Воспроизведение".to_string();
+        self.trigger_auto_osd(OSD_MIN_SECS); // a pause is over: the panel fades after the usual time
         let (Some(ch), Some(at)) = (self.selected_channel(), at_wall) else {
             return;
         };
@@ -110,10 +113,27 @@ impl IptiviApp {
                 self.show_hint("Продолжаем с места паузы, из архива");
             } else {
                 self.show_hint(&format!(
-                    "Пауза была долгой: сохранилось только {} с, потом включится прямой эфир (архива у канала нет)",
+                    "Пауза была долгой: сохранилось только {}\u{a0}с, потом включится прямой эфир (архива у канала нет)",
                     buffered as i64
                 ));
             }
+        }
+    }
+
+    /// The rewind buttons promise exact seconds only when the move is made inside the player's own
+    /// buffer; a recording (and an archive start) is cut into pieces of about ten seconds.
+    pub(super) fn seek_exact(&self) -> bool {
+        !self.is_playing_archive && !self.selected_channel_ref().is_some_and(|c| c.has_archive())
+    }
+
+    /// A press on a dim rewind button (or the arrow key) says why nothing happens.
+    pub(super) fn refuse_seek(&mut self, back: bool) {
+        if !back {
+            self.show_hint("Вперёд перемотать нельзя");
+        } else if self.selected_channel_ref().is_some_and(|c| c.has_archive()) {
+            self.show_hint("Дальше назад перемотать нельзя");
+        } else {
+            self.show_hint("Дальше назад перемотать нельзя: у этого канала нет архива");
         }
     }
 

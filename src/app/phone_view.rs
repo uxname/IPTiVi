@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::phone_setup::PhoneSetup;
+use crate::theme as t;
 use qrcode::{Color, QrCode};
 
 const CELL: f32 = 9.0;
@@ -78,28 +79,28 @@ impl IptiviApp {
         let (mark, mark_bg, title, text) = if loading {
             (
                 "",
-                rgb(0x1D4ED8),
+                rgb(t::ACTION_HOVER),
                 "Ссылка получена",
                 format!("{}\nЭто может занять минуту.", self.import_status_text()),
             )
         } else if ok {
             (
                 "✓",
-                rgb(0x059669),
+                rgb(t::OK_FILL),
                 "Список добавлен",
                 notice.trim_start_matches(super::IMPORT_OK).trim().to_string(),
             )
         } else {
-            ("!", rgb(0xB91C1C), "Не получилось", notice)
+            ("!", rgb(t::ERROR_FILL), "Не получилось", notice)
         };
         div()
             .w_full()
             .max_w(self.u(760.0))
             .p_10()
             .rounded_2xl()
-            .bg(rgb(0x111620))
+            .bg(rgb(t::SURFACE))
             .border_1()
-            .border_color(rgb(0x1F2735))
+            .border_color(rgb(t::LINE_SOFT))
             .flex()
             .flex_col()
             .items_center()
@@ -180,7 +181,7 @@ impl IptiviApp {
             div()
                 .min_w_0()
                 .flex()
-                .items_center()
+                .items_start()
                 .gap_4()
                 .child(
                     div()
@@ -188,7 +189,7 @@ impl IptiviApp {
                         .h(self.u(48.0))
                         .flex_shrink_0()
                         .rounded_full()
-                        .bg(rgb(0x2563EB))
+                        .bg(rgb(t::ACTION))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -200,9 +201,10 @@ impl IptiviApp {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .when(wide, |d| d.text_2xl())
-                        .when(!wide, |d| d.text_xl())
-                        .text_color(rgb(0xF8FAFC))
+                        // The first line of the text stands level with the middle of the number.
+                        .when(wide, |d| d.text_2xl().pt_2())
+                        .when(!wide, |d| d.text_xl().pt_2p5())
+                        .text_color(rgb(t::TEXT))
                         .child(text),
                 )
         };
@@ -241,19 +243,27 @@ impl IptiviApp {
                 .gap_5()
                 .child(step("1", "Подключите телефон к тому же Wi-Fi, что и этот компьютер"))
                 .child(step("2", "Наведите камеру телефона на код слева"))
-                .child(step("3", "Вставьте ссылку на список каналов от провайдера и нажмите «Отправить»"))
+                .child(step("3", "Вставьте ссылку от провайдера и нажмите «Отправить»"))
                 .child(
                     div()
                         .pt_4()
                         .border_t_1()
-                        .border_color(rgb(0x2A3446))
+                        .border_color(rgb(t::LINE_SOFT))
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().text_lg().text_color(rgb(HINT)).child("Если камера не читает код, наберите в телефоне:"))
-                        .child(div().text_2xl().font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(HINT)).child(url)),
+                        .child(div().text_base().text_color(rgb(HINT)).child("Если камера не читает код, наберите в телефоне:"))
+                        // One step smaller than the steps: the code and the steps stay the main thing.
+                        .child(
+                            div()
+                                .when(wide, |d| d.text_xl())
+                                .when(!wide, |d| d.text_lg())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(HINT))
+                                .child(url),
+                        ),
                 )
-                .child(div().text_lg().text_color(if alive { rgb(HINT) } else { rgb(0xFCA5A5) }).child(if alive {
+                .child(div().text_lg().text_color(if alive { rgb(HINT) } else { rgb(t::ERROR_TEXT) }).child(if alive {
                     format!("Код работает ещё {minutes_left}\u{a0}мин. Так можно добавить новый список или обновить старый.")
                 } else {
                     "Время вышло: код больше не работает.".to_string()
@@ -283,7 +293,7 @@ impl IptiviApp {
                 .items_center()
                 .gap_5()
                 .child(
-                    div().text_xl().text_center().text_color(rgb(0xFCA5A5)).child(
+                    div().text_xl().text_center().text_color(rgb(t::ERROR_TEXT)).child(
                         self.phone_error
                             .clone()
                             .unwrap_or_else(|| "Не удалось подготовить настройку с телефона".to_string()),
@@ -300,8 +310,8 @@ impl IptiviApp {
                 .into_any_element()
         };
 
-        let cancel = self.bar_button("Назад", Box::new(|t| t.close_phone_setup()), cx);
-        let bar = self.top_bar("Добавить с телефона", vec![cancel], cx);
+        let back = self.bar_button("‹ Назад", Box::new(|t| t.close_phone_setup()), cx);
+        let bar = self.top_bar_back("Добавить с телефона", Some(back), Vec::new(), cx);
         let body = div()
             .id("phone-scroll")
             .flex_1()
@@ -322,7 +332,7 @@ impl IptiviApp {
             .h_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x0B0E14))
+            .bg(rgb(t::BG))
             .child(bar)
             .child(body)
             .into_any_element()

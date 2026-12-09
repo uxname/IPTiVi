@@ -37,6 +37,25 @@ pub fn search_everywhere(channels: &[Channel], hidden_groups: &HashSet<String>, 
     (favs, n)
 }
 
+/// Groups the group picker shows: not hidden, and matching the query. The list and the count use this one rule.
+pub fn visible_groups<'a>(
+    groups: &'a [(String, usize)],
+    hidden_groups: &HashSet<String>,
+    query: &str,
+) -> Vec<&'a (String, usize)> {
+    let tokens: Vec<String> = query.split_whitespace().map(fold).collect();
+    groups
+        .iter()
+        .filter(|(g, _)| !hidden_groups.contains(g) && tokens.iter().all(|t| fold(g).contains(t)))
+        .collect()
+}
+
+/// Whether the group picker stays open after the search text changed: the first letter closes it
+/// (a search looks at channels, not at group names); clearing the text does not bring it back.
+pub fn picker_after_edit(picker_open: bool, query: &str) -> bool {
+    picker_open && query.trim().is_empty()
+}
+
 /// Returns indices into `channels` matching the filter and search query (< 5ms for 10k channels).
 pub fn filter_channel_indices(
     channels: &[Channel],
@@ -166,6 +185,31 @@ mod tests {
             is_favorite: fav,
             sort_order: id,
         }
+    }
+
+    #[test]
+    fn first_letter_leaves_the_group_picker_and_clearing_keeps_it_closed() {
+        assert!(picker_after_edit(true, ""));
+        assert!(picker_after_edit(true, "  "));
+        assert!(!picker_after_edit(true, "м"));
+        assert!(!picker_after_edit(false, ""));
+        assert!(!picker_after_edit(false, "ма"));
+    }
+
+    #[test]
+    fn group_picker_list_follows_query_and_hidden_groups() {
+        let groups = vec![
+            ("Спорт".to_string(), 8),
+            ("Новости".to_string(), 3),
+            ("Кино".to_string(), 5),
+        ];
+        let hidden: HashSet<String> = ["Кино".to_string()].into();
+        assert_eq!(visible_groups(&groups, &hidden, "").len(), 2);
+        let found = visible_groups(&groups, &hidden, "СПОРТ");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, "Спорт");
+        assert!(visible_groups(&groups, &hidden, "ма").is_empty());
+        assert!(visible_groups(&groups, &hidden, "кино").is_empty());
     }
 
     #[test]

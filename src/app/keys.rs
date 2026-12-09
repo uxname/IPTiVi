@@ -1,6 +1,16 @@
 use super::*;
 
 impl IptiviApp {
+    /// The arrows switch channels only where the picture and the channel list are the main thing: in the
+    /// player and in the small guide. Settings, the home screen and the full-window guide use them for their own selection.
+    fn arrows_change_channel(&self) -> bool {
+        match self.active_view {
+            ActiveView::Player => true,
+            ActiveView::EpgGrid => !self.epg_is_expanded(),
+            _ => false,
+        }
+    }
+
     pub(super) fn handle_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Text input handling when an input field is focused
         if self.focused_input != FocusedInput::None {
@@ -152,15 +162,16 @@ impl IptiviApp {
         }
 
         match key {
-            "up" | "pageup" => self.step_channel(-1),
-            "down" | "pagedown" => self.step_channel(1),
+            // The arrows change the channel only in the player: elsewhere they move the selection.
+            "up" | "pageup" if self.arrows_change_channel() => self.step_channel(-1),
+            "down" | "pagedown" if self.arrows_change_channel() => self.step_channel(1),
             "left" => match self.current_seek_amounts().0 {
                 Some(n) => self.seek_back(n),
-                None => self.show_hint("Дальше назад перемотать нельзя: у этого канала нет записи"),
+                None => self.refuse_seek(true),
             },
             "right" => match self.current_seek_amounts().1 {
                 Some(n) => self.seek_forward(n),
-                None => self.show_hint("Вперёд перемотать нельзя"),
+                None => self.refuse_seek(false),
             },
             "s" => self.toggle_current_favorite(),
             "backspace" | "b" => {
@@ -173,7 +184,7 @@ impl IptiviApp {
                     self.reserve_start_now();
                 } else if !self.channel_num_buf.is_empty() {
                     self.commit_channel_number();
-                } else if self.osd_visible {
+                } else if self.osd_visible && !self.panel_held() {
                     self.osd_visible = false;
                     self.osd_hide_at_ts = None;
                 } else {
@@ -183,6 +194,7 @@ impl IptiviApp {
             "space" => self.toggle_pause(),
             "f" => {
                 self.fullscreen = !self.fullscreen;
+                self.drawer_open = false;
                 window.toggle_fullscreen();
                 self.trigger_auto_osd(5);
             }
@@ -191,7 +203,7 @@ impl IptiviApp {
                     self.epg_offset_hours = 0;
                     ActiveView::Player
                 } else {
-                    self.refresh_epg_window();
+                    self.open_guide();
                     ActiveView::EpgGrid
                 };
             }
@@ -208,7 +220,9 @@ impl IptiviApp {
             "c" => self.cycle_catalog(),
             "l" => self.locate_selected_channel(),
             "escape" => {
-                if self.active_view == ActiveView::Phone {
+                if self.drawer_open {
+                    self.drawer_open = false;
+                } else if self.active_view == ActiveView::Phone {
                     self.close_phone_setup();
                 } else if self.active_view == ActiveView::Settings {
                     self.close_settings();
@@ -219,6 +233,7 @@ impl IptiviApp {
                     self.active_view = ActiveView::Player;
                 } else if self.fullscreen {
                     self.fullscreen = false;
+                    self.drawer_open = false;
                     window.toggle_fullscreen();
                 }
             }

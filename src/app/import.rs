@@ -26,10 +26,35 @@ impl<R: Read> Read for LimitedRead<R> {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(out)?;
         if n as u64 > self.left {
-            return Err(std::io::Error::other("источник слишком большой"));
+            return Err(std::io::Error::other("список слишком большой"));
         }
         self.left -= n as u64;
         Ok(n)
+    }
+}
+
+/// Plain words for the screen; the technical reason goes to the log.
+pub(crate) const CONNECT_ERROR: &str = "Не удалось связаться с сервером. Проверьте интернет и ссылку";
+pub(crate) const FILE_ERROR: &str = "Не удалось открыть файл. Проверьте, что он на месте";
+const LOAD_FAILED: &str = "Список не загрузился. Нажмите «Попробовать снова»; прежний список сохранён";
+
+/// What the viewer reads after a failed load: our own plain sentences stay, anything technical
+/// (database or parser text, maybe with a link) is replaced by one sentence.
+fn friendly_load_error(err: &str) -> &'static str {
+    if err == CONNECT_ERROR {
+        CONNECT_ERROR
+    } else if err == FILE_ERROR {
+        FILE_ERROR
+    } else {
+        LOAD_FAILED
+    }
+}
+
+/// The sentence for the screen after a failed load; it always says the old list is kept.
+fn load_error_message(err: &str) -> String {
+    match friendly_load_error(err) {
+        LOAD_FAILED => LOAD_FAILED.to_string(),
+        shown => format!("{shown}. Прежний список сохранён"),
     }
 }
 
@@ -56,10 +81,17 @@ pub(crate) fn open_location_reader(loc: &str, max_bytes: u64) -> Result<Box<dyn 
                 Err(e) => last_err = e.to_string(),
             }
         }
-        let resp = resp.ok_or_else(|| format!("Нет связи с сервером ({last_err})"))?;
+        // The details go to the log only (the address carries the provider's secret key).
+        let resp = resp.ok_or_else(|| {
+            logger::log_error(&format!("No answer from {}: {last_err}", logger::redact_url(loc)));
+            CONNECT_ERROR.to_string()
+        })?;
         Box::new(resp.into_body().into_reader())
     } else {
-        let file = File::open(PathBuf::from(loc)).map_err(|e| format!("File open error ({loc}): {e}"))?;
+        let file = File::open(PathBuf::from(loc)).map_err(|e| {
+            logger::log_error(&format!("File open failed: {e}"));
+            FILE_ERROR.to_string()
+        })?;
         Box::new(file)
     };
 
@@ -95,19 +127,18 @@ impl IptiviApp {
         let m3u_loc = self.m3u_input.trim().to_string();
         let xml_loc = self.xmltv_input.trim().to_string();
         if m3u_loc.is_empty() && xml_loc.is_empty() {
-            self.settings_notice = Some("Укажите адрес списка каналов (или телепрограммы)".to_string());
+            self.settings_notice = Some("Вставьте ссылку на список".to_string());
             return;
         }
         let acceptable = |loc: &str| {
             loc.is_empty() || crate::phone_setup::valid_location(loc) || std::path::Path::new(loc).is_file()
         };
         if !acceptable(&m3u_loc) || !acceptable(&xml_loc) {
-            self.settings_notice =
-                Some("Адрес должен начинаться с http:// или https://, либо указывать на существующий файл".to_string());
+            self.settings_notice = Some("Это не похоже на ссылку. Вставьте ссылку, которую дал провайдер".to_string());
             return;
         }
         let editing = self.editing_catalog;
-        // Adding the same address again would silently rename the existing list.
+        // Adding the same link again would silently rename the existing list.
         if editing.is_none() && !m3u_loc.is_empty() && self.sources.iter().any(|s| s.m3u_location == m3u_loc) {
             self.settings_notice =
                 Some("Такой список уже добавлен. Чтобы поменять его, нажмите «Изменить» рядом с ним".to_string());
@@ -134,10 +165,10 @@ impl IptiviApp {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
-            self.status_msg = "Загрузка уже выполняется в фоне…".to_string();
+            self.status_msg = "Список уже загружается".to_string();
             return;
         }
-        self.status_msg = "Идёт потоковая загрузка в фоне…".to_string();
+        self.status_msg = "Список загружается".to_string();
         self.import_started = Some(std::time::Instant::now());
         self.import_stage.store(0, Ordering::Relaxed);
         let stage = Arc::clone(&self.import_stage);
@@ -156,7 +187,7 @@ impl IptiviApp {
                 let mut import_sid = 0i64;
                 if !m3u_loc.is_empty() {
                     let reader = open_location_reader(&m3u_loc, MAX_M3U_BYTES)?;
-                    // Editing: the new address is saved only now that it answered, so a typo
+                    // Editing: the new link is saved only now that it answered, so a typo
                     // never replaces a working link.
                     if let Some(id) = editing {
                         idb.update_source(id, &name, &m3u_loc, &xml_loc)?;
@@ -178,7 +209,7 @@ impl IptiviApp {
 
                 Ok(format!("{}.", msg_parts.join(". ")))
             }))
-            .unwrap_or_else(|_| Err("Внутренняя ошибка при загрузке списка".to_string()));
+            .unwrap_or_else(|_| Err(LOAD_FAILED.to_string()));
             release_free_memory();
 
             if let Err(ref e) = res {
@@ -249,7 +280,8 @@ impl IptiviApp {
             }
             Err(err) => {
                 let manual = std::mem::take(&mut self.import_manual);
-                self.status_msg = format!("Ошибка загрузки (прежний список сохранён): {err}");
+                logger::log_error(&format!("Import shown as failed: {err}"));
+                self.status_msg = load_error_message(&err);
                 // A failed background refresh is not shown: the old list works and the next try is automatic.
                 if manual || self.active_view == ActiveView::Phone {
                     self.home_notice = Some(self.status_msg.clone());
@@ -324,7 +356,7 @@ impl IptiviApp {
                     }
                     Ok(format!("Автообновление завершено (каналов: {count})"))
                 }))
-                .unwrap_or_else(|_| Err("Внутренняя ошибка при автообновлении".to_string()));
+                .unwrap_or_else(|_| Err(LOAD_FAILED.to_string()));
                 if let Err(ref e) = res {
                     logger::log_error(&format!("Auto-refresh failed: {e}"));
                 }
@@ -339,6 +371,29 @@ impl IptiviApp {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn load_errors_never_show_technical_text() {
+        let raw = "Нет связи: http://tv.example.com/SECRET/list.m3u: connection refused";
+        let shown = load_error_message(raw);
+        assert_eq!(shown, LOAD_FAILED);
+        assert!(!shown.contains("example.com") && !shown.contains("SECRET"));
+        assert_eq!(
+            load_error_message(CONNECT_ERROR),
+            "Не удалось связаться с сервером. Проверьте интернет и ссылку. Прежний список сохранён"
+        );
+        assert!(load_error_message(FILE_ERROR).contains("файл"));
+    }
+
+    #[test]
+    fn a_missing_file_gives_plain_words() {
+        let err = match open_location_reader("/nonexistent/iptivi-test.m3u", 10) {
+            Err(e) => e,
+            Ok(_) => panic!("must fail"),
+        };
+        assert_eq!(err, FILE_ERROR);
+    }
 
     #[test]
     fn source_limit_fails_instead_of_cutting() {

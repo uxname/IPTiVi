@@ -2,22 +2,28 @@
 //! app name, the title, the clock and the open catalog, so every screen feels like one app.
 
 use super::*;
+use crate::theme as t;
 
 impl IptiviApp {
     /// A turning ring: "something is loading" (the activity indicator Apple uses for waits).
+    /// With "less motion" on, the ring stands still.
     pub(super) fn spinner(&self, id: &'static str, size: f32, color: gpui::Rgba) -> gpui::AnyElement {
         use gpui::AnimationExt;
-        svg()
+        let ring = svg()
             .data(icons::SPINNER)
             .size(self.u(size))
             .flex_shrink_0()
-            .text_color(color)
-            .with_animation(
-                id,
-                gpui::Animation::new(Duration::from_millis(900)).repeat(),
-                |s, delta| s.with_transformation(gpui::Transformation::rotate(gpui::percentage(delta))),
-            )
-            .into_any_element()
+            .text_color(color);
+        // "Less motion": a still ring; the words next to it say that something is loading.
+        if self.reduce_motion {
+            return ring.into_any_element();
+        }
+        ring.with_animation(
+            id,
+            gpui::Animation::new(Duration::from_millis(900)).repeat(),
+            |s, delta| s.with_transformation(gpui::Transformation::rotate(gpui::percentage(delta))),
+        )
+        .into_any_element()
     }
 
     /// What the loading of a list is doing right now, in plain words (no technical terms).
@@ -37,7 +43,7 @@ impl IptiviApp {
             .flex()
             .items_center()
             .gap_3()
-            .child(self.spinner("import-spinner", 28.0, rgb(0xFBBF24)))
+            .child(self.spinner("import-spinner", 28.0, rgb(t::WARN)))
             .child(
                 div()
                     .flex()
@@ -46,15 +52,39 @@ impl IptiviApp {
                         div()
                             .text_lg()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xFBBF24))
+                            .text_color(rgb(t::WARN))
                             .child(self.import_status_text()),
                     )
                     .child(
                         div()
                             .text_base()
-                            .text_color(rgb(0xC0C8D2))
+                            .text_color(rgb(t::TEXT_MUTED))
                             .child("Это может занять минуту. Программой можно пользоваться."),
                     ),
+            )
+            .into_any_element()
+    }
+
+    /// The loading banner as a toast under the top bar: drawn over the content, so it never pushes
+    /// the screen down when it appears or goes away. Put it last in a `relative` screen.
+    pub(super) fn banner_toast(&self, content: gpui::AnyElement) -> gpui::AnyElement {
+        div()
+            .absolute()
+            .top(gpui::rems(5.25))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .max_w_full()
+                    .px_5()
+                    .py_3()
+                    .rounded_2xl()
+                    .bg(rgb(t::SURFACE))
+                    .border_1()
+                    .border_color(rgb(t::LINE_SOFT))
+                    .child(content),
             )
             .into_any_element()
     }
@@ -67,8 +97,8 @@ impl IptiviApp {
             .flex_shrink_0()
             .items_center()
             .gap_2()
-            .text_color(rgb(0xF8FAFC))
-            .child(svg().data(icons::TV).size(self.u(icon)).text_color(rgb(0xF8FAFC)))
+            .text_color(rgb(t::TEXT))
+            .child(svg().data(icons::TV).size(self.u(icon)).text_color(rgb(t::TEXT)))
             .child(
                 div()
                     .font_weight(gpui::FontWeight::BOLD)
@@ -98,10 +128,10 @@ impl IptiviApp {
             .flex()
             .items_center()
             .gap_3()
-            .bg(rgb(0x1B2434))
+            .bg(rgb(t::RAISED))
             .border_1()
-            .border_color(rgb(0x475569))
-            .hover(|s| s.bg(rgb(0x273244)))
+            .border_color(rgb(t::LINE_CONTROL))
+            .hover(|s| s.bg(rgb(t::LINE_SOFT)))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -118,7 +148,7 @@ impl IptiviApp {
                     .text_ellipsis()
                     .text_lg()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xF8FAFC))
+                    .text_color(rgb(t::TEXT))
                     .child(Self::catalog_title(src)),
             )
             .child(
@@ -127,8 +157,8 @@ impl IptiviApp {
                     .px_4()
                     .py_1p5()
                     .rounded_full()
-                    .bg(rgb(0x2563EB))
-                    .hover(|s| s.bg(rgb(0x3B82F6)))
+                    .bg(rgb(t::ACTION))
+                    .hover(|s| s.bg(rgb(t::ACTION_HOVER)))
                     .whitespace_nowrap()
                     .text_lg()
                     .font_weight(gpui::FontWeight::BOLD)
@@ -152,13 +182,13 @@ impl IptiviApp {
             .py_2p5()
             .rounded_full()
             .whitespace_nowrap()
-            .bg(rgb(0x1B2434))
+            .bg(rgb(t::RAISED))
             .border_1()
-            .border_color(rgb(0x475569))
-            .hover(|s| s.bg(rgb(0x273244)))
+            .border_color(rgb(t::DISABLED))
+            .hover(|s| s.bg(rgb(t::LINE_SOFT)))
             .text_base()
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .text_color(rgb(0xE2E8F0))
+            .text_color(rgb(t::TEXT_MUTED))
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -171,10 +201,11 @@ impl IptiviApp {
             .into_any_element()
     }
 
-    /// The top bar of a full-page screen. `right` are its buttons.
-    pub(super) fn top_bar(
+    /// The top bar of a full-page screen: the way out (`back`: a `bar_button` like "‹ Назад") before the title, on the left.
+    pub(super) fn top_bar_back(
         &self,
         title: &'static str,
+        back: Option<gpui::AnyElement>,
         right: Vec<gpui::AnyElement>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
@@ -195,6 +226,7 @@ impl IptiviApp {
                     .min_w_0()
                     .items_center()
                     .gap_6()
+                    .children(back)
                     .child(
                         div()
                             .flex_shrink_0()
@@ -208,7 +240,7 @@ impl IptiviApp {
                             .flex_shrink_0()
                             .text_3xl()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xE2E8F0))
+                            .text_color(rgb(t::TEXT_MUTED))
                             .child(clock),
                     )
                     .child(self.catalog_chip(cx)),

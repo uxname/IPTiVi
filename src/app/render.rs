@@ -8,9 +8,13 @@ impl Render for IptiviApp {
         }
         self.last_win_w = f32::from(window.viewport_size().width);
         self.last_win_h = f32::from(window.viewport_size().height);
-        self.ui_k = Self::ui_scale(self.last_win_h);
+        self.ui_k = scale::ui_k_for(self.last_win_w, self.last_win_h, self.user_scale());
         window.set_rem_size(px(16.0 * self.ui_k));
         self.fullscreen = window.is_fullscreen();
+        if self.was_fullscreen && !self.fullscreen {
+            self.drawer_open = false;
+        }
+        self.was_fullscreen = self.fullscreen;
         self.window_active = window.is_window_active();
         self.sync_cursor();
         self.sync_video_bounds(window);
@@ -34,8 +38,8 @@ impl Render for IptiviApp {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x0B0E14))
-            .text_color(rgb(0xF0F6FC))
+            .bg(rgb(crate::theme::BG))
+            .text_color(rgb(crate::theme::TEXT))
             .child(
                 div()
                     .flex_1()
@@ -130,6 +134,7 @@ impl Render for IptiviApp {
                     )
                 },
             )
+            .children(self.drawer_layers(win_w, cx))
             .when_some(self.undo_bar(cx), |r, b| r.child(b))
             .when_some(self.offline_bar(), |r, b| r.child(b))
             .when(self.intro_visible(), |r| r.child(self.intro_overlay(cx)))
@@ -151,6 +156,7 @@ impl IptiviApp {
         div()
             .flex_1()
             .h_full()
+            .overflow_hidden()
             .bg(rgb(0x05070A))
             .flex()
             .items_center()
@@ -178,12 +184,13 @@ impl IptiviApp {
             .when(!info.is_empty(), |d| {
                 d.child(
                     div()
+                        .max_w_full()
                         .px_6()
                         .py_4()
                         .rounded_xl()
-                        .bg(rgb(0x111620))
+                        .bg(rgb(crate::theme::SURFACE))
                         .border_1()
-                        .border_color(rgb(0x1F2735))
+                        .border_color(rgb(crate::theme::LINE_SOFT))
                         .flex()
                         .flex_col()
                         .items_center()
@@ -192,10 +199,10 @@ impl IptiviApp {
                             div()
                                 .text_base()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(0xF0F6FC))
-                                .child("iptivi — готов к работе"),
+                                .text_color(rgb(crate::theme::TEXT))
+                                .child("IPTiVi — готов к работе"),
                         )
-                        .child(div().text_sm().text_color(rgb(0xC0C8D2)).child(info)),
+                        .child(div().text_sm().text_color(rgb(crate::theme::TEXT_MUTED)).child(info)),
                 )
             })
             .into_any_element()

@@ -64,13 +64,19 @@ pub fn shuffled<T>(mut items: Vec<T>, seed: u64) -> Vec<T> {
     items
 }
 
-fn plural(n: i64, one: &'static str, few: &'static str, many: &'static str) -> &'static str {
+/// Russian plural form for `n`: one (1, 21), few (2-4, 22-24), many (0, 5-20, 25-30, 11-14).
+pub fn plural(n: i64, one: &'static str, few: &'static str, many: &'static str) -> &'static str {
     match (n % 100, n % 10) {
         (11..=14, _) => many,
         (_, 1) => one,
         (_, 2..=4) => few,
         _ => many,
     }
+}
+
+/// "5\u{a0}каналов": the number, a non-breaking space and the right form of the word.
+pub fn count_words(n: i64, one: &'static str, few: &'static str, many: &'static str) -> String {
+    format!("{n}\u{a0}{}", plural(n, one, few, many))
 }
 
 /// "12 минут", "1 час 5 минут".
@@ -159,7 +165,15 @@ pub fn facts(
     if per_channel.len() >= 2 {
         out.push(Fact {
             title: "Разнообразие",
-            body: format!("За неделю вы посмотрели {} разных каналов", per_channel.len()),
+            body: format!(
+                "За неделю вы посмотрели {}",
+                count_words(
+                    per_channel.len() as i64,
+                    "разный канал",
+                    "разных канала",
+                    "разных каналов"
+                )
+            ),
         });
     }
     let mut by_part: HashMap<&'static str, i64> = HashMap::new();
@@ -191,12 +205,15 @@ pub fn facts(
     }
     if channels > 0 {
         let body = if with_archive > 0 {
-            format!("{channels} каналов, у {with_archive} из них есть архив: можно смотреть прошедшие передачи")
+            format!(
+                "{}, у {with_archive} из них есть архив: можно смотреть прошедшие передачи",
+                count_words(channels as i64, "канал", "канала", "каналов")
+            )
         } else {
-            format!("{channels} каналов")
+            count_words(channels as i64, "канал", "канала", "каналов")
         };
         out.push(Fact {
-            title: "В каталоге",
+            title: "В списке каналов",
             body,
         });
     }
@@ -263,11 +280,8 @@ pub fn shelf_layout(kind: Shelf, cols: usize, tile_w: f32, k: f32, low: bool) ->
     let fill = |n: usize| (row_w - (n - 1) as f32 * gap) / n as f32;
     let double = 2.0 * tile_w + gap;
     match kind {
-        // a wide "poster", about two plain tiles
-        Shelf::Resume => {
-            let n = (cols / 2).max(1);
-            (n, fill(n).min(double), if low { LOW_POSTER_H } else { 200.0 } * k)
-        }
+        // same width as the plain tiles (aligned to the grid, no stretched empty strip); only the height differs
+        Shelf::Resume => (cols, tile_w, if low { LOW_POSTER_H } else { 200.0 } * k),
         Shelf::Favorites | Shelf::New => (cols, tile_w, 200.0 * k),
         // wider and lower than a plain tile
         Shelf::Typical => {
@@ -381,6 +395,18 @@ mod tests {
     }
 
     #[test]
+    fn plural_forms_for_1_2_5_11_21() {
+        let f = |n| count_words(n, "канал", "канала", "каналов");
+        assert_eq!(f(1), "1\u{a0}канал");
+        assert_eq!(f(2), "2\u{a0}канала");
+        assert_eq!(f(5), "5\u{a0}каналов");
+        assert_eq!(f(11), "11\u{a0}каналов");
+        assert_eq!(f(21), "21\u{a0}канал");
+        assert_eq!(f(22), "22\u{a0}канала");
+        assert_eq!(f(0), "0\u{a0}каналов");
+    }
+
+    #[test]
     fn russian_wording() {
         assert_eq!(duration_words(0), "меньше минуты");
         assert_eq!(duration_words(60), "1\u{a0}минуту");
@@ -419,23 +445,40 @@ mod tests {
         assert_eq!(title("Любимый канал недели").unwrap(), "name-a");
         assert_eq!(title("Любимое время").unwrap(), "Чаще всего вы смотрите вечером");
         assert_eq!(title("Серия").unwrap(), "3 дня подряд вы смотрите телевизор");
-        assert!(title("В каталоге").unwrap().contains("у 40 из них"));
+        assert!(
+            title("В списке каналов")
+                .unwrap()
+                .starts_with("100\u{a0}каналов, у 40 из них")
+        );
+        assert_eq!(
+            title("Разнообразие").unwrap(),
+            "За неделю вы посмотрели 2\u{a0}разных канала"
+        );
         // nothing watched yet: only the catalog fact
         let only = facts(&[], now, tz, &name, 5, 0);
         assert_eq!(only.len(), 1);
-        assert_eq!(only[0].body, "5 каналов");
+        assert_eq!(only[0].body, "5\u{a0}каналов");
         assert!(facts(&[], now, tz, &name, 0, 0).is_empty());
     }
 
-    const SCALES: [(f32, f32); 4] = [(960.0, 540.0), (1280.0, 720.0), (1600.0, 900.0), (1920.0, 1080.0)];
-    fn k_of(h: f32) -> f32 {
-        (h / 720.0).clamp(1.0, 1.5)
+    const SCALES: [(f32, f32); 6] = [
+        (960.0, 540.0),
+        (1280.0, 720.0),
+        (1600.0, 900.0),
+        (1920.0, 1080.0),
+        (2560.0, 1440.0),
+        (3840.0, 2160.0),
+    ];
+    /// The scale the app really uses for a window (viewer's multiplier 1.0).
+    fn k_of(w: f32, h: f32) -> f32 {
+        crate::app::scale::ui_k_for(w, h, 1.0)
     }
 
     #[test]
     fn grid_fills_width() {
-        for k in [1.0f32, 1.25, 1.5] {
-            for w in [800.0f32, 1000.0, 1280.0, 1600.0, 1920.0, 2560.0] {
+        // up to 3.0 (4K) and 6.0 (the largest viewer multiplier on a 4K screen)
+        for k in [1.0f32, 1.25, 1.5, 3.0, 6.0] {
+            for w in [800.0f32, 1000.0, 1280.0, 1600.0, 1920.0, 2560.0, 3840.0] {
                 let (cols, t) = grid_layout(w, k);
                 assert!((260.0 * k - 0.01..=340.0 * k + 0.01).contains(&t), "{w} {k}: {t}");
                 let used = cols as f32 * t + (cols - 1) as f32 * GRID_GAP * k + GRID_SIDE * k;
@@ -453,7 +496,7 @@ mod tests {
     #[test]
     fn shelves_fill_the_same_width() {
         for (w, h) in SCALES {
-            let k = k_of(h);
+            let k = k_of(w, h);
             let low = h < 640.0;
             let (cols, t) = grid_layout(w, k);
             let row_w = cols as f32 * t + (cols - 1) as f32 * GRID_GAP * k;
@@ -473,8 +516,8 @@ mod tests {
                     "{w} {s:?}"
                 );
             }
-            // the poster is wider than a plain tile, the squares are smaller and more per line
-            assert!(shelf_layout(Shelf::Resume, cols, t, k, low).1 > t * 1.5);
+            // the continue tile is a plain tile wide, the squares are smaller and more per line
+            assert_eq!(shelf_layout(Shelf::Resume, cols, t, k, low).1, t);
             let (fn_, fw, fh) = shelf_layout(Shelf::Frequent, cols, t, k, low);
             assert!(fn_ > cols && fw < t && fh >= fw);
             assert!(shelf_layout(Shelf::Typical, cols, t, k, low).1 > t);
@@ -486,6 +529,14 @@ mod tests {
         assert!(
             shelf_layout(Shelf::Resume, cols, t, 1.0, true).2 < shelf_layout(Shelf::Favorites, cols, t, 1.0, true).2
         );
+    }
+
+    #[test]
+    fn continue_tile_is_as_wide_as_a_plain_tile() {
+        for cols in 1..=7usize {
+            let (n, w, _) = shelf_layout(Shelf::Resume, cols, 300.0, 1.0, false);
+            assert_eq!((n, w), (cols, 300.0));
+        }
     }
 
     #[test]

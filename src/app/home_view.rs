@@ -6,6 +6,7 @@ use super::home_tiles::shelf_look;
 use super::*;
 use crate::home::{self, KEEP_DAYS, MIN_WATCH_SECS, Shelf};
 use crate::models::ResumeEntry;
+use crate::theme as t;
 use chrono::Timelike;
 
 const ROW_LEN: usize = 10;
@@ -42,7 +43,7 @@ impl HomeConfig {
             new: db.flag("home_new", true),
             facts: db.flag("home_facts", false),
             stats: db.flag("stats_enabled", true),
-            start_on_home: db.flag("start_on_home", true),
+            start_on_home: db.flag("start_on_home", false),
         }
     }
 }
@@ -203,7 +204,7 @@ impl IptiviApp {
                 rows.push(HomeRow {
                     kind: Shelf::Favorites,
                     title: "Избранное".into(),
-                    hint: "Цифра на клавиатуре сразу включает канал",
+                    hint: "Нажмите на клавиатуре цифру 1–9, и канал включится",
                     tiles,
                     reshuffle: false,
                 });
@@ -285,7 +286,7 @@ impl IptiviApp {
                     let mut t = Self::tile(c.id);
                     let (cur, _, pct) = self.current_and_next(c);
                     t.note = match cur {
-                        Some(_) if pct < 15 => "Только что началась".to_string(),
+                        Some(_) if pct < 15 => "Только что".to_string(),
                         Some(_) => "Идёт сейчас".to_string(),
                         None => "Попробуйте".to_string(),
                     };
@@ -544,9 +545,11 @@ impl IptiviApp {
     pub(super) fn render_home(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let empty = self.channels.is_empty();
         let mut buttons: Vec<gpui::AnyElement> = Vec::new();
-        if self.watch_started.is_some() {
-            buttons.push(self.bar_button("Вернуться к просмотру", Box::new(|t| t.leave_home()), cx));
-        }
+        // The way out stands on the left, before the title.
+        let back = self
+            .watch_started
+            .is_some()
+            .then(|| self.bar_button("‹ Вернуться к просмотру", Box::new(|t| t.leave_home()), cx));
         buttons.push(self.bar_button(
             "Настройки",
             Box::new(|t| {
@@ -555,36 +558,16 @@ impl IptiviApp {
             }),
             cx,
         ));
-        let bar = self.top_bar("Главная", buttons, cx);
+        let bar = self.top_bar_back("Главная", back, buttons, cx);
 
         div()
             .flex_1()
             .h_full()
             .flex()
             .flex_col()
+            .relative()
             .overflow_hidden()
             .child(bar)
-            .when(
-                (self.import_in_progress.load(Ordering::SeqCst) && (self.import_manual || empty))
-                    || self.home_notice.is_some(),
-                |d| {
-                    d.child(
-                        div()
-                            .px_8()
-                            .pb_3()
-                            .child(if self.import_in_progress.load(Ordering::SeqCst) {
-                                self.loading_banner()
-                            } else {
-                                div()
-                                    .text_lg()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0xFBBF24))
-                                    .child(self.home_notice.clone().unwrap_or_default())
-                                    .into_any_element()
-                            }),
-                    )
-                },
-            )
             .child(if empty {
                 self.render_first_run(cx)
             } else {
@@ -609,17 +592,19 @@ impl IptiviApp {
                     .children(self.home_rows.iter().enumerate().map(|(r, row)| {
                         let (accent, icon) = shelf_look(row.kind);
                         div()
-                            .w_full()
                             .min_w_0()
+                            // the lone "continue" tile gets a panel only as wide as itself, not an empty strip
+                            .when(row.kind == Shelf::Resume && row.tiles.len() < 2, |d| d.self_start())
+                            .when(!(row.kind == Shelf::Resume && row.tiles.len() < 2), |d| d.w_full())
                             .flex()
                             .flex_col()
                             .gap_2()
                             // Every shelf sits on the same neutral panel; the accent colour lives only in its icon.
                             .p_5()
                             .rounded_3xl()
-                            .bg(rgb(0x0F141D))
+                            .bg(rgb(t::SURFACE))
                             .border_1()
-                            .border_color(rgb(0x1F2735))
+                            .border_color(rgb(t::LINE_SOFT))
                             .child(
                                 div()
                                     .flex()
@@ -641,7 +626,7 @@ impl IptiviApp {
                                             .text_ellipsis()
                                             .text_2xl()
                                             .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(rgb(0xF8FAFC))
+                                            .text_color(rgb(t::TEXT))
                                             .child(row.title.clone()),
                                     )
                                     .when(row.reshuffle, |d| {
@@ -651,10 +636,10 @@ impl IptiviApp {
                                                 .px_5()
                                                 .py_2p5()
                                                 .rounded_full()
-                                                .bg(rgb(0x1B2434))
-                                                .hover(|s| s.bg(rgb(0x273244)))
+                                                .bg(rgb(t::RAISED))
+                                                .hover(|s| s.bg(rgb(t::LINE_SOFT)))
                                                 .text_lg()
-                                                .text_color(rgb(0xE2E8F0))
+                                                .text_color(rgb(t::TEXT_MUTED))
                                                 .cursor_pointer()
                                                 .on_mouse_down(
                                                     MouseButton::Left,
@@ -675,7 +660,7 @@ impl IptiviApp {
                                     div()
                                         .px(self.u(GRID_PAD))
                                         .text_base()
-                                        .text_color(rgb(0xB4BECB))
+                                        .text_color(rgb(t::TEXT_MUTED))
                                         .child(row.hint),
                                 )
                             })
@@ -692,6 +677,23 @@ impl IptiviApp {
                     })
                     .into_any_element()
             })
+            // Over the screen, not in the flow: the tiles stay where they are while a list loads.
+            .when(
+                (self.import_in_progress.load(Ordering::SeqCst) && (self.import_manual || empty))
+                    || self.home_notice.is_some(),
+                |d| {
+                    d.child(self.banner_toast(if self.import_in_progress.load(Ordering::SeqCst) {
+                        self.loading_banner()
+                    } else {
+                        div()
+                            .text_lg()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(t::WARN))
+                            .child(self.home_notice.clone().unwrap_or_default())
+                            .into_any_element()
+                    }))
+                },
+            )
             .into_any_element()
     }
 
@@ -723,15 +725,15 @@ impl IptiviApp {
                         .text_color(rgb(0xFFFFFF))
                         .cursor_pointer()
                         .when(main, |d| {
-                            d.bg(rgb(0x2563EB))
+                            d.bg(rgb(t::ACTION))
                                 .border_4()
-                                .border_color(rgb(0x93C5FD))
-                                .hover(|s| s.bg(rgb(0x3B82F6)))
+                                .border_color(rgb(t::FOCUS_RING))
+                                .hover(|s| s.bg(rgb(t::ACTION_HOVER)))
                         })
                         .when(!main, |d| {
                             d.border_2()
-                                .border_color(rgb(0x64748B))
-                                .hover(|s| s.bg(rgb(0x1E2738)).border_color(rgb(0xC0C8D2)))
+                                .border_color(rgb(t::DISABLED))
+                                .hover(|s| s.bg(rgb(t::RAISED_HOVER)).border_color(rgb(t::TEXT_MUTED)))
                         })
                         .on_mouse_down(
                             MouseButton::Left,
@@ -757,9 +759,9 @@ impl IptiviApp {
                     .when(low, |d| d.px_8().py_5())
                     .when(!low, |d| d.p_10())
                     .rounded_2xl()
-                    .bg(rgb(0x111620))
+                    .bg(rgb(t::SURFACE))
                     .border_1()
-                    .border_color(rgb(0x1F2735))
+                    .border_color(rgb(t::LINE_SOFT))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -842,9 +844,11 @@ impl IptiviApp {
         div()
             .min_h(self.u(64.0))
             .px_3()
+            // pull the line out by its own padding: text lines up with the section's other content, hover still has room
+            .mx(gpui::rems(-0.75))
             .py_2()
             .rounded_xl()
-            .hover(|s| s.bg(rgb(0x161D29)))
+            .hover(|s| s.bg(rgb(crate::theme::RAISED)))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, handler)
             .flex()
@@ -857,7 +861,7 @@ impl IptiviApp {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().text_lg().text_color(rgb(0xF8FAFC)).child(title))
+                    .child(div().text_lg().text_color(rgb(crate::theme::TEXT)).child(title))
                     .when(!hint.is_empty(), |d| {
                         d.child(div().text_base().text_color(rgb(HINT)).child(hint))
                     }),
@@ -874,7 +878,7 @@ impl IptiviApp {
                             .text_right()
                             .text_base()
                             .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(if on { rgb(0x6EE7B7) } else { rgb(HINT) })
+                            .text_color(if on { rgb(crate::theme::OK_TEXT) } else { rgb(HINT) })
                             .child(if on { "Включено" } else { "Выключено" }),
                     )
                     .child(
@@ -886,8 +890,18 @@ impl IptiviApp {
                             .flex()
                             .items_center()
                             .when(on, |d| d.justify_end())
-                            .bg(if on { rgb(0x059669) } else { rgb(0x475569) })
-                            .child(div().w(self.u(40.0)).h(self.u(40.0)).rounded_full().bg(rgb(0xF8FAFC))),
+                            .bg(if on {
+                                rgb(crate::theme::OK_FILL)
+                            } else {
+                                rgb(crate::theme::TRACK)
+                            })
+                            .child(
+                                div()
+                                    .w(self.u(40.0))
+                                    .h(self.u(40.0))
+                                    .rounded_full()
+                                    .bg(rgb(crate::theme::TEXT)),
+                            ),
                     ),
             )
             .into_any_element()
@@ -939,7 +953,9 @@ impl IptiviApp {
                             cx.notify();
                         }),
                     )
-                    .when(confirm, |b| b.bg(rgb(0xB91C1C)).hover(|s| s.bg(rgb(0xDC2626)))),
+                    .when(confirm, |b| {
+                        b.bg(rgb(t::ERROR_FILL)).hover(|s| s.bg(rgb(t::ERROR_FILL)))
+                    }),
                 )
             })
             .into_any_element()

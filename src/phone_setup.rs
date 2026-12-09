@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Shown on screen; the technical reason goes to the log.
+const SETUP_FAILED: &str =
+    "Не получилось подготовить настройку с телефона. Проверьте, что телефон и компьютер в одной домашней сети";
 const MAX_REQUEST: usize = 16 * 1024;
 const LIFETIME: Duration = Duration::from_secs(15 * 60);
 const MAX_NAME: usize = 60;
@@ -43,8 +46,12 @@ impl PhoneSetup {
     pub fn start(catalogs: Vec<(i64, String)>) -> Result<Self, String> {
         let ip = local_ip().ok_or("Нет подключения к домашней сети")?;
         // Only on the chosen home-network card, not on VPN or docker cards.
-        let listener = TcpListener::bind((ip, 0)).map_err(|e| format!("Не удалось открыть порт: {e}"))?;
-        listener.set_nonblocking(true).map_err(|e| format!("Порт: {e}"))?;
+        let fail = |e: std::io::Error| {
+            crate::logger::log_error(&format!("Phone setup: {e}"));
+            SETUP_FAILED.to_string()
+        };
+        let listener = TcpListener::bind((ip, 0)).map_err(fail)?;
+        listener.set_nonblocking(true).map_err(fail)?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let token = random_token();
         let url = format!("http://{ip}:{port}/{token}");

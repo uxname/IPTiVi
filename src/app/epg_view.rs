@@ -1,6 +1,14 @@
 use super::*;
+use crate::theme as t;
 
 impl IptiviApp {
+    /// Opens the guide on today, scrolled to what is on air now (also after "Вчера" was left open earlier).
+    pub(super) fn open_guide(&mut self) {
+        self.epg_offset_hours = 0;
+        self.refresh_epg_window();
+        self.active_view = ActiveView::EpgGrid;
+    }
+
     /// The programme the guide shows in its card: the one clicked, else the one on air.
     fn epg_inspected(&self, ch: &Channel) -> Option<EpgProgram> {
         self.inspected_epg
@@ -23,9 +31,9 @@ impl IptiviApp {
             .when(!expanded, |d| d.h_full())
             .p_4()
             .rounded_xl()
-            .bg(rgb(0x111620))
+            .bg(rgb(t::SURFACE))
             .border_1()
-            .border_color(rgb(0x1F2735))
+            .border_color(rgb(t::LINE_SOFT))
             .flex()
             .flex_col()
             .gap_1p5()
@@ -52,9 +60,9 @@ impl IptiviApp {
         // "В эфир" only when the live picture of this programme is not what is on screen already.
         let show_live = is_live && (self.selected_channel_id != Some(ch_id) || self.is_playing_archive || self.paused);
         let note = if is_past && !can_restart {
-            Some("Запись этой передачи недоступна".to_string())
+            Some("Архив этой передачи недоступен".to_string())
         } else if is_live && !ch.has_archive() {
-            Some("У этого канала нет архива: назад перематывать нельзя".to_string())
+            Some("Нет архива: назад перематывать нельзя".to_string())
         } else if p_start > now {
             Some(format!("Начнётся в {}", Self::format_hhmm(p_start)))
         } else {
@@ -110,15 +118,19 @@ impl IptiviApp {
                     div()
                         .text_lg()
                         .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(rgb(0x38BDF8))
+                        .text_color(rgb(t::LIVE))
                         .child(format!("{} – {}", Self::format_hhmm(p_start), Self::format_hhmm(p_end))),
                 )
-                .child(
-                    div()
-                        .text_base()
-                        .text_color(rgb(CAPTION))
-                        .child(format!("{}\u{a0}мин", ((p_end - p_start) / 60).max(1))),
-                )
+                // Left out when the card is too narrow for it (a big interface scale): it would be cut off.
+                .when(text_w >= 230.0 * k, |d| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_base()
+                            .text_color(rgb(CAPTION))
+                            .child(format!("{}\u{a0}мин", ((p_end - p_start) / 60).max(1))),
+                    )
+                })
                 // The full channel name (the list on the left may cut a long one).
                 .child(
                     div()
@@ -139,20 +151,22 @@ impl IptiviApp {
                 .line_clamp(2)
                 .text_xl()
                 .font_weight(gpui::FontWeight::BOLD)
-                .text_color(rgb(0xF8FAFC))
+                .text_color(rgb(t::TEXT))
                 .child(prog.title.clone()),
         )
         .when(desc_lines > 0, |d| {
+            // The box may shrink (never the title, the note or the buttons): a wrong guess of the line count
+            // then costs half a line of the description, not the buttons at the bottom.
             d.child(
                 div()
-                    .flex_shrink_0()
+                    .min_h_0()
                     .overflow_hidden()
                     .line_clamp(desc_lines)
                     .text_ellipsis()
                     .text_base()
                     .text_color(rgb(CAPTION))
                     .when(desc_more, |d| {
-                        d.cursor_pointer().hover(|s| s.text_color(rgb(0xF8FAFC))).on_mouse_down(
+                        d.cursor_pointer().hover(|s| s.text_color(rgb(t::TEXT))).on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
                                 this.toggle_epg_description(prog_id);
@@ -173,11 +187,11 @@ impl IptiviApp {
                         .py_0p5()
                         .rounded_lg()
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(0x1E293B)))
+                        .hover(|s| s.bg(rgb(t::RAISED_HOVER)))
                         .whitespace_nowrap()
                         .text_base()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(0x38BDF8))
+                        .text_color(rgb(t::LIVE))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
@@ -259,9 +273,9 @@ impl IptiviApp {
             .min_h_0()
             .p_4()
             .rounded_xl()
-            .bg(rgb(0x111620))
+            .bg(rgb(t::SURFACE))
             .border_1()
-            .border_color(rgb(0x1F2735))
+            .border_color(rgb(t::LINE_SOFT))
             .flex()
             .flex_col()
             .gap_3()
@@ -303,7 +317,7 @@ impl IptiviApp {
                             .overflow_y_scroll()
                             .track_scroll(&self.epg_desc_scroll)
                             .text_lg()
-                            .text_color(rgb(0xE2E8F0))
+                            .text_color(rgb(t::TEXT_MUTED))
                             .child(prog.description.clone()),
                     )
                     .child(self.scroll_controls(&self.epg_desc_scroll, cx)),
@@ -314,7 +328,7 @@ impl IptiviApp {
     /// 44 px high button of the guide (days, close, card actions); `active` = blue main action.
     fn strip_btn(
         &self,
-        label: &'static str,
+        label: impl Into<SharedString>,
         icon_data: Option<&'static [u8]>,
         active: bool,
         handler: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
@@ -330,22 +344,27 @@ impl IptiviApp {
             .whitespace_nowrap()
             .text_base()
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .bg(if active { rgb(0x2563EB) } else { rgb(0x1B2332) })
-            .hover(|s| s.bg(if active { rgb(0x3B82F6) } else { rgb(0x273244) }))
+            .bg(if active { rgb(t::ACTION) } else { rgb(t::RAISED) })
+            .hover(|s| {
+                s.bg(if active {
+                    rgb(t::ACTION_HOVER)
+                } else {
+                    rgb(t::RAISED_HOVER)
+                })
+            })
             .border_1()
-            .border_color(if active { rgb(0x38BDF8) } else { rgb(0x273244) })
-            .text_color(if active { rgb(0xFFFFFF) } else { rgb(0xE2E8F0) })
+            .border_color(if active { rgb(t::LIVE) } else { rgb(t::LINE_SOFT) })
+            .text_color(if active { rgb(0xFFFFFF) } else { rgb(t::TEXT_MUTED) })
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, handler)
             .when_some(icon_data, |d, i| {
-                d.child(
-                    svg()
-                        .data(i)
-                        .size(self.u(18.0))
-                        .text_color(if active { rgb(0xFFFFFF) } else { rgb(0xCBD5E1) }),
-                )
+                d.child(svg().data(i).size(self.u(18.0)).text_color(if active {
+                    rgb(0xFFFFFF)
+                } else {
+                    rgb(t::TEXT_MUTED)
+                }))
             })
-            .child(SharedString::from(label))
+            .child(label.into())
     }
 
     pub(super) fn render_epg_grid(
@@ -359,14 +378,14 @@ impl IptiviApp {
             return div()
                 .flex_1()
                 .h_full()
-                .bg(rgb(0x0B0E14))
+                .bg(rgb(t::BG))
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(
                     div()
                         .text_base()
-                        .text_color(rgb(0xC0C8D2))
+                        .text_color(rgb(t::TEXT_MUTED))
                         .child("Выберите канал слева, чтобы посмотреть его телепрограмму."),
                 )
                 .into_any_element();
@@ -377,6 +396,12 @@ impl IptiviApp {
         let expanded = self.epg_is_expanded();
         let inspector_prog = self.epg_inspected(ch);
         let _ = win_w;
+        // Room for the row of day tabs, in scale-1 pixels: the date joins the tabs only when it fits.
+        let room = (self.last_win_w - self.sidebar_px(self.last_win_w)) / self.ui_k - 32.0;
+        let with_date = room >= 1000.0;
+        // Rows in a narrow pane: the time takes only its own width and a quiet "Скоро" / "Прошла" is left out.
+        let narrow = room < 520.0;
+        let today = Local::now().date_naive();
 
         div()
             .flex_1()
@@ -385,7 +410,7 @@ impl IptiviApp {
             .h_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x0B0E14))
+            .bg(rgb(t::BG))
             .px_4()
             .pt_1()
             .pb_3()
@@ -397,49 +422,49 @@ impl IptiviApp {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(self.strip_btn("Позавчера", None, self.epg_offset_hours == -2, cx.listener(|this, _, _, cx| {
-                        this.epg_offset_hours = -2;
-                        this.refresh_channel_epg();
-                        cx.notify();
-                    })))
-                    .child(self.strip_btn("Вчера", None, self.epg_offset_hours == -1, cx.listener(|this, _, _, cx| {
-                        this.epg_offset_hours = -1;
-                        this.refresh_channel_epg();
-                        cx.notify();
-                    })))
-                    .child(self.strip_btn("Сегодня", None, self.epg_offset_hours == 0, cx.listener(|this, _, _, cx| {
-                        this.epg_offset_hours = 0;
-                        this.refresh_channel_epg();
-                        cx.notify();
-                    })))
-                    .child(self.strip_btn("Завтра", None, self.epg_offset_hours == 1, cx.listener(|this, _, _, cx| {
-                        this.epg_offset_hours = 1;
-                        this.refresh_channel_epg();
-                        cx.notify();
-                    })))
-                    .child(div().flex_1())
-                    .when(self.last_win_w >= 1000.0, |d| {
-                        d.child(self.strip_btn(
-                            if self.epg_expanded { "Показать видео" } else { "Во всё окно" },
-                            Some(icons::GUIDE),
-                            false,
-                            cx.listener(|this, _, _, cx| {
-                                this.epg_expanded = !this.epg_expanded;
+                    .children([(-2i64, "Позавчера"), (-1, "Вчера"), (0, "Сегодня"), (1, "Завтра")].map(|(off, word)| {
+                        self.strip_btn(
+                            day_tab_label(word, today + chrono::Duration::days(off), with_date),
+                            None,
+                            self.epg_offset_hours == off,
+                            cx.listener(move |this, _, _, cx| {
+                                this.epg_offset_hours = off;
+                                this.refresh_channel_epg();
                                 cx.notify();
                             }),
-                        ))
-                    })
-                    .child(self.strip_btn(
-                        "Закрыть",
-                        Some(icons::CLOSE),
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.epg_offset_hours = 0;
-                            this.epg_desc_open = None;
-                            this.active_view = ActiveView::Player;
-                            cx.notify();
-                        }),
-                    )),
+                        )
+                    }))
+                    .child(div().flex_1())
+                    // "Во всё окно" and "Закрыть" travel as a pair: if the row wraps, they wrap together
+                    // (never "Закрыть" alone on a second line); in a narrow column "Во всё окно" is left out.
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .gap_2()
+                            .when(self.last_win_w >= 1000.0 && room >= 760.0, |d| {
+                                d.child(self.strip_btn(
+                                    if self.epg_expanded { "Показать видео" } else { "Во всё окно" },
+                                    Some(icons::GUIDE),
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.epg_expanded = !this.epg_expanded;
+                                        cx.notify();
+                                    }),
+                                ))
+                            })
+                            .child(self.strip_btn(
+                                "Закрыть",
+                                Some(icons::CLOSE),
+                                false,
+                                cx.listener(|this, _, _, cx| {
+                                    this.epg_offset_hours = 0;
+                                    this.epg_desc_open = None;
+                                    this.active_view = ActiveView::Player;
+                                    cx.notify();
+                                }),
+                            )),
+                    ),
             )
             // Without the video the card sits above the list.
             .when(expanded, |d| d.child(div().flex_shrink_0().flex().child(self.render_epg_card(Some(ch), cx))))
@@ -512,20 +537,18 @@ impl IptiviApp {
                                                     .rounded_xl()
                                                     .cursor_pointer()
                                                     .bg(if is_selected {
-                                                        rgb(0x1E3A5F)
+                                                        rgb(t::RAISED_HOVER)
                                                     } else if is_live {
-                                                        rgb(0x172554)
+                                                        rgb(t::RAISED)
                                                     } else {
-                                                        rgb(0x111620)
+                                                        rgb(t::SURFACE)
                                                     })
-                                                    .hover(|s| s.bg(rgb(0x1E293B)))
+                                                    .hover(|s| s.bg(rgb(t::RAISED_HOVER)))
                                                     .border_1()
-                                                    .border_color(if is_selected {
-                                                        rgb(0x38BDF8)
-                                                    } else if is_live {
-                                                        rgb(0x2563EB)
+                                                    .border_color(if is_selected || is_live {
+                                                        rgb(t::LIVE)
                                                     } else {
-                                                        rgb(0x1F2735)
+                                                        rgb(t::LINE_SOFT)
                                                     })
                                                     .flex()
                                                     .items_center()
@@ -547,7 +570,7 @@ impl IptiviApp {
                                                             } else if is_live {
                                                                 this.tune_channel_by_id(ch_id);
                                                             } else if is_past {
-                                                                this.show_hint("У этой передачи нет записи в архиве");
+                                                                this.show_hint("У этой передачи нет архива");
                                                             } else {
                                                                 this.show_hint("Эта передача ещё не началась");
                                                             }
@@ -560,7 +583,7 @@ impl IptiviApp {
                                                     )
                                                     .child(
                                                         div()
-                                                            .w(this.u(150.0))
+                                                            .when(!narrow, |d| d.w(this.u(150.0)))
                                                             .flex_shrink_0()
                                                             .flex()
                                                             .flex_col()
@@ -570,9 +593,9 @@ impl IptiviApp {
                                                                     .font_weight(gpui::FontWeight::BOLD)
                                                                     .whitespace_nowrap()
                                                                     .text_color(if is_live {
-                                                                        rgb(0x38BDF8)
+                                                                        rgb(t::LIVE)
                                                                     } else {
-                                                                        rgb(0xF1F5F9)
+                                                                        rgb(t::TEXT)
                                                                     })
                                                                     .child(time_str),
                                                             )
@@ -608,13 +631,13 @@ impl IptiviApp {
                                                                         .h(this.u(4.0))
                                                                         .w_full()
                                                                         .rounded_full()
-                                                                        .bg(rgb(0x0B0E14))
+                                                                        .bg(rgb(t::BG))
                                                                         .child(
                                                                             div()
                                                                                 .h_full()
                                                                                 .w(relative(live_pct))
                                                                                 .rounded_full()
-                                                                                .bg(rgb(0x38BDF8)),
+                                                                                .bg(rgb(t::LIVE)),
                                                                         ),
                                                                 )
                                                             }),
@@ -622,24 +645,23 @@ impl IptiviApp {
                                                     .child(
                                                         div()
                                                             .flex_shrink_0()
+                                                            .when(narrow && !is_live && !has_arch, |d| d.hidden())
                                                             .px_2p5()
                                                             .py_0p5()
                                                             .rounded_full()
                                                             .text_base()
                                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                                             .bg(if is_live {
-                                                                rgb(0x2563EB)
+                                                                rgb(t::ACTION)
                                                             } else if has_arch {
-                                                                rgb(0x064E3B)
+                                                                rgb(t::OK_FILL)
                                                             } else {
-                                                                rgb(0x1B2332)
+                                                                rgb(t::RAISED)
                                                             })
-                                                            .text_color(if is_live {
+                                                            .text_color(if is_live || has_arch {
                                                                 rgb(0xFFFFFF)
-                                                            } else if has_arch {
-                                                                rgb(0x34D399)
                                                             } else {
-                                                                rgb(0xA8B3C2)
+                                                                rgb(t::TEXT_DIM)
                                                             })
                                                             .child(if is_live {
                                                                 "В эфире"
@@ -660,8 +682,48 @@ impl IptiviApp {
                         .size_full(),
                     )
                     .child(self.scroll_controls_rows(&epg_base, self.u(if self.epg_tall_rows() { 76.0 } else { 58.0 }).into(), cx))
+                    .child({
+                        // At the very end the list is not a whole number of rows from the top: a sliver of the
+                        // row above would stick out under the day tabs. Cover it with the background.
+                        let row_h = f32::from(self.u(if self.epg_tall_rows() { 76.0 } else { 58.0 }));
+                        let (off, max) = (-f32::from(epg_base.offset().y), f32::from(epg_base.max_offset().y));
+                        let rem = off % row_h;
+                        let sliver = if max > 1.0 && off >= max - 1.0 && rem > 0.5 { row_h - rem } else { 0.0 };
+                        div().absolute().top_0().left_0().right(self.u(52.0)).h(px(sliver)).bg(rgb(t::BG))
+                    })
                     .into_any_element()
             })
             .into_any_element()
+    }
+}
+
+/// "Сегодня" or, when there is room, "Сегодня, пт 8": the word and the day of the week with the date.
+fn day_tab_label(word: &str, date: chrono::NaiveDate, with_date: bool) -> String {
+    use chrono::{Datelike, Weekday};
+    if !with_date {
+        return word.to_string();
+    }
+    let day = match date.weekday() {
+        Weekday::Mon => "пн",
+        Weekday::Tue => "вт",
+        Weekday::Wed => "ср",
+        Weekday::Thu => "чт",
+        Weekday::Fri => "пт",
+        Weekday::Sat => "сб",
+        Weekday::Sun => "вс",
+    };
+    format!("{word}, {day}\u{a0}{}", date.day())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::day_tab_label;
+    use chrono::NaiveDate;
+
+    #[test]
+    fn day_tab_has_the_date_only_when_it_fits() {
+        let d = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(); // a Friday
+        assert_eq!(day_tab_label("Сегодня", d, false), "Сегодня");
+        assert_eq!(day_tab_label("Сегодня", d, true), "Сегодня, пт\u{a0}4");
     }
 }

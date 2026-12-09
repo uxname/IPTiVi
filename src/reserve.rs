@@ -54,6 +54,30 @@ pub fn clock(secs: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
+/// Short form for lines of the bar: "3 мин" (non-breaking space).
+pub fn minutes_short(minutes: u64) -> String {
+    format!("{minutes}\u{a0}мин")
+}
+
+/// "2 мин 40 с", "3 мин", "40 с": the size of the stored reserve in words.
+pub fn spoken(secs: u64) -> String {
+    match (secs / 60, secs % 60) {
+        (0, s) => format!("{s}\u{a0}с"),
+        (m, 0) => format!("{m}\u{a0}мин"),
+        (m, s) => format!("{m}\u{a0}мин {s}\u{a0}с"),
+    }
+}
+
+/// After "около": "1 минуты", "2 минут", "21 минуты" (the genitive: "около 2 минут").
+pub fn minutes_after_about(minutes: u64) -> String {
+    let word = if minutes % 10 == 1 && minutes % 100 != 11 {
+        "минуты"
+    } else {
+        "минут"
+    };
+    format!("{minutes}\u{a0}{word}")
+}
+
 /// Words for the settings line: "3 минуты".
 pub fn minutes_words(minutes: u64) -> String {
     let m10 = minutes % 10;
@@ -171,6 +195,20 @@ pub fn temp_after_tune(temp: Option<u32>, same_channel: bool) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_reserve_is_said_in_short_words() {
+        assert_eq!(spoken(160), "2\u{a0}мин 40\u{a0}с");
+        assert_eq!(spoken(180), "3\u{a0}мин");
+        assert_eq!(spoken(40), "40\u{a0}с");
+        assert_eq!(minutes_short(3), "3\u{a0}мин");
+        // "около 2 минут", not "около 2 минуты"
+        assert_eq!(minutes_after_about(2), "2\u{a0}минут");
+        assert_eq!(minutes_after_about(1), "1\u{a0}минуты");
+        assert_eq!(minutes_after_about(11), "11\u{a0}минут");
+        assert_eq!(minutes_after_about(21), "21\u{a0}минуты");
+        assert_eq!(minutes_after_about(5), "5\u{a0}минут");
+    }
 
     #[test]
     fn one_channel_choice_ends_with_the_channel() {

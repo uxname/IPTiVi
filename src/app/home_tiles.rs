@@ -1,17 +1,18 @@
 use super::home_view::*;
 use super::*;
 use crate::home::{self, Shelf};
+use crate::theme as t;
 
-/// Accent colour and icon of a home shelf: the shape of the tiles tells the shelves apart,
-/// the colour is only a quiet accent.
+/// Colour and icon of a home shelf: the shape of the tiles tells the shelves apart. One calm colour
+/// for every mark; only the star keeps the colour of "favourite" (it means the same thing everywhere).
 pub(super) fn shelf_look(kind: Shelf) -> (u32, &'static [u8]) {
     match kind {
-        Shelf::Resume => (0x38BDF8, icons::PLAY),
-        Shelf::Favorites => (0xFBBF24, icons::STAR_FULL),
-        Shelf::Typical => (0xA78BFA, icons::GUIDE),
-        Shelf::Frequent => (0x34D399, icons::ALL_TV),
-        Shelf::New => (0xF472B6, icons::SEARCH),
-        Shelf::Facts => (0x94A3B8, icons::TV),
+        Shelf::Resume => (crate::theme::TEXT_MUTED, icons::PLAY),
+        Shelf::Favorites => (crate::theme::FAV, icons::STAR_FULL),
+        Shelf::Typical => (crate::theme::TEXT_MUTED, icons::GUIDE),
+        Shelf::Frequent => (crate::theme::TEXT_MUTED, icons::ALL_TV),
+        Shelf::New => (crate::theme::TEXT_MUTED, icons::SPARK),
+        Shelf::Facts => (crate::theme::TEXT_MUTED, icons::TV),
     }
 }
 
@@ -99,12 +100,13 @@ impl IptiviApp {
             .when(!focused, |d| d.top_0().left_0().w(px(w)).h(px(h)))
             .p_4()
             .rounded_2xl()
-            .bg(if focused { rgb(0x24456F) } else { rgb(0x161D29) })
+            .bg(if focused { rgb(t::RAISED_HOVER) } else { rgb(t::RAISED) })
             .border_4()
-            .border_color(if focused { rgb(0xFFFFFF) } else { rgb(0x1F2735) })
+            .border_color(if focused { rgb(0xFFFFFF) } else { rgb(t::LINE_SOFT) })
             .flex()
             .flex_col()
-            .justify_between();
+            .justify_between()
+            .when(focused, |d| d.child(Self::focus_ring_inner()));
 
         // Small square: logo, name and how often it was watched.
         if kind == Shelf::Frequent {
@@ -124,7 +126,7 @@ impl IptiviApp {
                         .text_center()
                         .text_lg()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(0xF1F5F9))
+                        .text_color(rgb(t::TEXT))
                         .child(name),
                 )
                 .child(
@@ -161,7 +163,7 @@ impl IptiviApp {
                             .when(poster, |d| d.text_xl())
                             .when(!poster, |d| d.text_lg())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xE2E8F0))
+                            .text_color(rgb(t::TEXT_MUTED))
                             .child(name),
                     )
                     // the number key that opens this favourite
@@ -172,13 +174,13 @@ impl IptiviApp {
                                 .h(self.u(44.0))
                                 .flex_shrink_0()
                                 .rounded_full()
-                                .bg(rgb(0xFBBF24))
+                                .bg(rgb(t::FAV))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .text_xl()
                                 .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(0x0B0E14))
+                                .text_color(rgb(t::BG))
                                 .child(format!("{n}")),
                         )
                     }),
@@ -196,7 +198,7 @@ impl IptiviApp {
                     .line_height(relative(1.25))
                     .line_clamp(if low || poster { 1 } else { 2 })
                     .when(has_title, |d| {
-                        d.font_weight(gpui::FontWeight::BOLD).text_color(rgb(0xF8FAFC))
+                        d.font_weight(gpui::FontWeight::BOLD).text_color(rgb(t::TEXT))
                     })
                     .when(has_title && poster, |d| d.text_2xl())
                     .when(has_title && !poster, |d| d.text_xl())
@@ -223,7 +225,7 @@ impl IptiviApp {
                                     .text_ellipsis()
                                     .text_lg()
                                     .when(poster, |d| {
-                                        d.font_weight(gpui::FontWeight::BOLD).text_color(rgb(0xF1F5F9))
+                                        d.font_weight(gpui::FontWeight::BOLD).text_color(rgb(t::TEXT))
                                     })
                                     .when(!poster, |d| d.text_color(rgb(CAPTION)))
                                     .child(note),
@@ -235,7 +237,7 @@ impl IptiviApp {
                                         .flex_shrink_0()
                                         .px_2p5()
                                         .rounded_full()
-                                        .bg(rgb(0x047857))
+                                        .bg(rgb(t::OK_FILL))
                                         .text_base()
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(rgb(0xFFFFFF))
@@ -248,36 +250,27 @@ impl IptiviApp {
                             .h(self.u(if poster { 10.0 } else { 6.0 }))
                             .w_full()
                             .rounded_full()
-                            .bg(rgb(0x0B0E14))
+                            .bg(rgb(t::BG))
                             .when(frac > 0.0, |d| {
-                                d.child(div().h_full().w(relative(frac)).rounded_full().bg(rgb(0x38BDF8)))
+                                d.child(div().h_full().w(relative(frac)).rounded_full().bg(rgb(t::LIVE)))
                             }),
                     ),
             );
-        // a label on the top edge of the tile, drawn above its border: it never takes room from the name
-        let inner = div()
+        let inner = div().absolute().top_0().left_0().size_full().child(inner);
+        self.tile_shell(row, col, w, h, inner, cx)
+    }
+
+    /// The dark inner edge of the focus ring (the light outer edge is the tile's own border): the ring
+    /// shows on light and on dark pictures alike.
+    fn focus_ring_inner() -> gpui::Div {
+        div()
             .absolute()
             .top_0()
             .left_0()
             .size_full()
-            .child(inner)
-            .when(kind == Shelf::New, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .top(self.u(-14.0))
-                        .right(self.u(16.0))
-                        .px_3()
-                        .py_0p5()
-                        .rounded_full()
-                        .bg(rgb(0xF472B6))
-                        .text_base()
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(rgb(0x0B0E14))
-                        .child("Новое"),
-                )
-            });
-        self.tile_shell(row, col, w, h, inner, cx)
+            .rounded_xl()
+            .border_2()
+            .border_color(rgb(crate::theme::FOCUS_RING_INNER))
     }
 
     /// The fixed-size place of a tile in the grid: hover moves the focus, a click opens it.
@@ -372,12 +365,13 @@ impl IptiviApp {
             .when(!focused, |d| d.top_0().left_0().w(px(w)).h(px(h)))
             .p_4()
             .rounded_2xl()
-            .bg(if focused { rgb(0x24456F) } else { rgb(0x161D29) })
+            .bg(if focused { rgb(t::RAISED_HOVER) } else { rgb(t::RAISED) })
             .border_4()
-            .border_color(if focused { rgb(0xFFFFFF) } else { rgb(0x1F2735) })
+            .border_color(if focused { rgb(0xFFFFFF) } else { rgb(t::LINE_SOFT) })
             .flex()
             .flex_col()
             .justify_between()
+            .when(focused, |d| d.child(Self::focus_ring_inner()))
             .child(
                 div()
                     .text_lg()
@@ -393,7 +387,7 @@ impl IptiviApp {
                     .line_clamp(2)
                     .text_xl()
                     .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(rgb(0xF8FAFC))
+                    .text_color(rgb(t::TEXT))
                     .child(body),
             )
             .child(div().text_base().text_color(rgb(CAPTION)).child(if n > 1 {

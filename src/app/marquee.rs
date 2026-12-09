@@ -1,6 +1,6 @@
 //! Running line for long names in the channel list (like the title of a track in Apple Music):
 //! only the line under the pointer or the chosen one moves, slowly, with a rest at both ends.
-//! Every other line ends with "…". Nothing moves when the text fits.
+//! Every other line ends with "…". Nothing moves when the text fits or when "less motion" is on.
 
 use super::*;
 use gpui::AnimationExt;
@@ -46,7 +46,8 @@ impl IptiviApp {
                 .child(text)
                 .into_any_element()
         };
-        if !run || text.is_empty() {
+        // "Less motion": the line stays still and ends with "…".
+        if !run || self.reduce_motion || text.is_empty() {
             return still(text);
         }
         let mut font = window.text_style().font();

@@ -135,7 +135,7 @@ impl IptiviApp {
                 let text = report::build_text(&facts, &log, &names, &now.format("%Y-%m-%d %H:%M:%S").to_string());
                 report::write_report(&report::report_dir(), &now.format("%Y%m%d-%H%M").to_string(), &text)
             }))
-            .unwrap_or_else(|_| Err("Внутренняя ошибка при создании отчёта".to_string()));
+            .unwrap_or_else(|_| Err("Не получилось создать отчёт. Попробуйте ещё раз".to_string()));
             if let Ok(mut s) = slot.lock() {
                 *s = Some(res);
             }
@@ -197,11 +197,11 @@ impl IptiviApp {
                 div()
                     .text_xl()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(0xF8FAFC))
+                    .text_color(rgb(crate::theme::TEXT))
                     .child("Что-то не работает?"),
             )
             .child(div().text_base().text_color(rgb(HINT)).child(
-                "Программа сохранит в папку «Документы» один файл: журнал работы, версию и сведения о системе. \
+                "IPTiVi сохранит в папку «Документы» один файл: журнал работы, версию и сведения о системе. \
                  Ссылки, пароли и названия списков и каналов в него не попадают. Файл можно открыть и посмотреть \
                  перед отправкой разработчику.",
             ))
@@ -239,13 +239,20 @@ impl IptiviApp {
                         .w_full()
                         .min_w_0()
                         .text_lg()
-                        .text_color(rgb(0x6EE7B7))
+                        .text_color(rgb(crate::theme::OK_TEXT))
                         .child(format!(
                             "Отчёт сохранён: {}. Отправьте этот файл разработчику.",
                             p.display()
                         )),
                 ),
-                Err(e) => d.child(div().w_full().min_w_0().text_lg().text_color(rgb(0xFCA5A5)).child(e)),
+                Err(e) => d.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_lg()
+                        .text_color(rgb(crate::theme::ERROR_TEXT))
+                        .child(e),
+                ),
             })
             .when_some(self.open_note.clone(), |d, (ok, text)| {
                 d.child(
@@ -253,7 +260,11 @@ impl IptiviApp {
                         .w_full()
                         .min_w_0()
                         .text_lg()
-                        .text_color(if ok { rgb(0x6EE7B7) } else { rgb(0xFCA5A5) })
+                        .text_color(if ok {
+                            rgb(crate::theme::OK_TEXT)
+                        } else {
+                            rgb(crate::theme::ERROR_TEXT)
+                        })
                         .child(text),
                 )
             })
