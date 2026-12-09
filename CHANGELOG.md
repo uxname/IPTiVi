@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
+### Added
+- Full screen: a "Каналы" button on the bar (key `L`, or the pointer at the left edge) slides the channel list over the
+  picture; the picture is not resized. Esc, a click on the picture or moving the pointer back closes it.
+- "Размер интерфейса" in the settings (1.0–2.0) and a scale that follows the window size and never overflows the bar;
+  "Не прятать панель" and "Меньше движения".
+- The player bar shows "Programme · 22:55–23:55 · N мин left", a visible timeline with the archive hatching, and a volume slider.
+- Colour tokens in `src/theme.rs` with contrast tests (WCAG): text 4.5:1 or better, controls and edges 3:1.
+
+### Changed
+- The app starts on the picture (the last channel) instead of the home screen when there is one.
+- The guide always opens on today, scrolled to what is on air now.
+- The pause button stays in place; the live button has a fixed width; the pause colour is lighter (4.6:1).
+- Settings, home and the guide were reworked for narrow windows and large scales; the arrow keys change channels
+  only in the player. Texts follow one dictionary; plurals and error messages are in plain Russian.
+
+### Fixed
+- Search, plurals ("1 канал, 2 канала, 5 каналов") and leftover English errors.
+- The bar and the pointer no longer hide while the channel list is open in full screen.
+- After a list refresh the playing channel is found again by its address (the guide no longer says "choose a channel").
+
 ## [0.2.2] - 2026-12-08
 
 ### Changed
