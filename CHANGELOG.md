@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
+### Added
+- Switching a channel or opening a recording no longer looks like a freeze: the old picture (with its title plate)
+  melts into a soft blur in about 20 ms, after a third of a second a thin wheel of 12 ticks turns over it, and the
+  blur clears when the new picture arrives (after 8 seconds of silence it goes, and the control bar tells "НЕТ СВЯЗИ"). The blurred picture is made in advance while someone is using the controls.
+- "Меньше движения" in the settings turns the blur and the wheel off.
+- Full screen: moving the pointer to the left edge opens the channel list; it closes when the pointer goes back to the
+  picture (the "Каналы" button and the `L` key still keep it open).
+
+### Changed
+- The panel and the pointer stay while the channel list is open in full screen.
+- The programme guide always opens on today, scrolled to what is on air now.
+- After a list refresh the playing channel is found again by its address.
+- Removing a favourite tells how to bring it back.
+
+### Fixed
+- The blur files are removed when the player closes, and files left by a crashed run are cleaned at the next start.
+
 ## [0.3.1] - 2026-12-09
 
 ### Changed
