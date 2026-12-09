@@ -320,10 +320,8 @@ impl IptiviApp {
     /// always up). True when the screen must be redrawn.
     pub(super) fn keep_panel_alive(&mut self) -> bool {
         let soon = Self::now_ts() + OSD_MIN_SECS;
-        if self.active_view == ActiveView::Player && !self.panel_held() && self.osd_hide_at_ts.is_some_and(|t| t > soon)
-        {
-            // No longer held (list closed, pointer left the panel): the long wait ends after the usual time.
-            self.osd_hide_at_ts = Some(soon);
+        if self.active_view == ActiveView::Player {
+            self.osd_hide_at_ts = released_deadline(self.osd_hide_at_ts, self.panel_held(), soon);
         }
         if self.active_view != ActiveView::Player || !self.panel_held() {
             return false;
@@ -355,9 +353,25 @@ impl IptiviApp {
     }
 }
 
+/// A panel that is no longer held (list closed, pointer left it) hides after the usual wait, not after the long one.
+fn released_deadline(hide_at: Option<i64>, held: bool, soon: i64) -> Option<i64> {
+    match hide_at {
+        Some(t) if !held && t > soon => Some(soon),
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::net_target;
+    use super::{net_target, released_deadline};
+
+    #[test]
+    fn a_released_panel_hides_after_the_usual_wait_but_a_held_one_keeps_its_time() {
+        assert_eq!(released_deadline(Some(4000), false, 108), Some(108)); // long wait cut short
+        assert_eq!(released_deadline(Some(4000), true, 108), Some(4000)); // still held
+        assert_eq!(released_deadline(Some(50), false, 108), Some(50)); // already sooner
+        assert_eq!(released_deadline(None, false, 108), None);
+    }
 
     #[test]
     fn target_from_stream_address() {

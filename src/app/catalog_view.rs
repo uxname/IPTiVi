@@ -100,13 +100,10 @@ impl IptiviApp {
             }
             self.channels = guard.load_channels(self.active_catalog).unwrap_or_default();
         }
-        let find = |url: Option<String>, channels: &[Channel]| {
-            url.and_then(|u| channels.iter().find(|c| c.url == u)).map(|c| c.id)
-        };
-        if let Some(id) = find(playing_url, &self.channels) {
+        if let Some(id) = id_by_url(playing_url.as_deref(), &self.channels) {
             self.selected_channel_id = Some(id);
         }
-        if let Some(id) = find(prev_url, &self.channels) {
+        if let Some(id) = id_by_url(prev_url.as_deref(), &self.channels) {
             self.prev_channel_id = Some(id);
         }
         // No "all channels" list: favorites if there are any, otherwise the choice of a group.
@@ -506,9 +503,43 @@ pub(super) fn choice_btn(
     )
 }
 
+/// The channel with this address in a freshly loaded list (ids can change when a list is refreshed).
+fn id_by_url(url: Option<&str>, channels: &[Channel]) -> Option<i64> {
+    let url = url?;
+    channels.iter().find(|c| c.url == url).map(|c| c.id)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{catalog_name_from_location as name, unique_name};
+    use super::{catalog_name_from_location as name, id_by_url, unique_name};
+    use crate::models::{CatchupType, Channel};
+
+    fn chan(id: i64, url: &str) -> Channel {
+        Channel {
+            id,
+            source_id: 1,
+            name: "x".into(),
+            group_title: "g".into(),
+            url: url.into(),
+            tvg_id: String::new(),
+            tvg_name: String::new(),
+            tvg_logo: String::new(),
+            tvg_shift_hours: 0,
+            catchup: CatchupType::None,
+            catchup_source: String::new(),
+            catchup_days: 0,
+            is_favorite: false,
+            sort_order: id,
+        }
+    }
+
+    #[test]
+    fn playing_channel_is_found_again_by_address_after_a_refresh() {
+        let fresh = vec![chan(7, "http://ex.test/a"), chan(8, "http://ex.test/b")];
+        assert_eq!(id_by_url(Some("http://ex.test/b"), &fresh), Some(8));
+        assert_eq!(id_by_url(Some("http://ex.test/gone"), &fresh), None);
+        assert_eq!(id_by_url(None, &fresh), None);
+    }
 
     #[test]
     fn names_never_come_from_the_web_address() {

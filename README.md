@@ -40,7 +40,7 @@ keyboard and simply watch. The interface is scaled for a 1080p TV, the wheel of 
   the stored part runs out the picture can stand still for 10–20 seconds with a new mpv before the stream returns.
 - "Weak computer" mode (software decoding, `vo=x11`).
 - Adding a list from a phone: a QR code opens a small page in your home network (short-lived, secret address).
-- "Undo" instead of "are you sure?", a clear "no internet" banner, first-run hint, hidden mouse pointer in full screen.
+- "Undo" instead of "are you sure?", a clear "no internet" banner, first-run hint, hidden mouse pointer in full screen; in full screen the channel list slides over the picture (the "Каналы" button, key `L`, or the pointer at the left edge); "Interface size" in the settings.
 
 ## Screenshots
 
@@ -115,7 +115,7 @@ Developer-only `--view` modes (`settings-form`, `phone-loading`, `player`, …) 
 |---|---|---|---|
 | ↑ ↓ | next / previous channel | G | programme guide |
 | 0–9 | type a channel number | S | favorite on / off |
-| ← → | back / forward 15 s (forward only inside a recording) | L | find the channel in the list |
+| ← → | back / forward 15 s (forward only inside a recording) | L | find the channel in the list (full screen: open the channel drawer) |
 | Space | pause | C | next channel list |
 | F | full screen | B | back to the previous channel |
 | M | sound on / off | / | search |
