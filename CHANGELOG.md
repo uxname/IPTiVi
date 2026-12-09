@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-09
+
+### Fixed
+- Blur pictures (in the memory folder `/dev/shm`) could stay behind: one was left when the player closed while a
+  picture was still being made. Now such a picture deletes its own files, files of a crashed run are removed at every
+  start, and the app keeps nothing of this on the disk at all (with no memory folder the blur is simply off).
+
+### Changed
+- Less memory: three files per blurred picture instead of five, and a picture is not made when the memory folder
+  has less than four pictures' worth of room (a 4K window needs about 100 MB per picture).
+
 ## [0.4.0] - 2026-12-09
 
 ### Added
