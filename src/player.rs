@@ -152,6 +152,13 @@ impl X11VideoSurface {
     }
 }
 
+/// The blurred pictures on disk go away with the player.
+impl Drop for MpvEngine {
+    fn drop(&mut self) {
+        blur::clean_blur_files(false);
+    }
+}
+
 impl Drop for X11VideoSurface {
     fn drop(&mut self) {
         let _ = self.conn.destroy_window(self.child_win);
@@ -435,6 +442,7 @@ impl MpvEngine {
     /// Switches channel with a 150ms debounce so rapid Up/Down zapping cancels
     /// intermediate stream connections instead of stalling on weak CPUs.
     pub fn play_debounced(&self, url: String) {
+        self.blur_over_old_picture();
         let generation = self.switch_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let current_gen = Arc::clone(&self.switch_generation);
         let mpv = Arc::clone(&self.mpv);
@@ -597,6 +605,7 @@ impl MpvEngine {
     }
 
     pub fn play_archive(&self, url: &str) {
+        self.blur_over_old_picture();
         self.restore_buffers();
         self.switch_generation.fetch_add(1, Ordering::SeqCst);
         let _ = self.mpv.set_property("cache-on-disk", "no");
@@ -984,6 +993,7 @@ mod tests {
     }
 }
 
+mod blur;
 #[cfg(test)]
 mod measure;
 #[cfg(test)]

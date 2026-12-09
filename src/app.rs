@@ -144,6 +144,8 @@ pub struct IptiviApp {
     hover_channel: Option<i64>,
     /// Developer view `player-pause`: press pause by itself at this moment.
     dev_pause_at: Option<std::time::Instant>,
+    /// `--view player-zap`: next channel after ~8 s (to film the switch).
+    dev_zap_at: Option<std::time::Instant>,
     inspected_epg: Option<(i64, String, EpgProgram, Option<String>)>,
     osd_visible: bool,
     /// Full screen: the channel list slid over the picture from the left edge.
@@ -153,6 +155,8 @@ pub struct IptiviApp {
     was_fullscreen: bool,
     osd_hide_at_ts: Option<i64>,
     last_osd_mouse_at: std::time::Instant,
+    /// The last key press: the blurred picture for the next switch is made only while somebody is active.
+    last_key_at: std::time::Instant,
     last_buffering: bool,
     last_reconnecting: bool,
     fullscreen: bool,
@@ -667,7 +671,7 @@ impl IptiviApp {
         let (id, name, was) = (ch.id, ch.name.clone(), ch.is_favorite);
         self.toggle_favorite(id);
         self.show_hint(&if was {
-            format!("«{name}» убран из избранного")
+            format!("«{name}» убран из избранного. Вернуть — клавиша S или звезда")
         } else {
             format!("«{name}» добавлен в избранное")
         });

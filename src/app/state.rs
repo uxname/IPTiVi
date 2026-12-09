@@ -93,9 +93,10 @@ impl IptiviApp {
                 | Some("settings-form-long")
                 | Some("settings-report") => ActiveView::Settings,
                 Some("home") => ActiveView::Home,
-                Some("player" | "player-pause" | "player-full" | "player-drawer" | "player-reserve" | "search") => {
-                    ActiveView::Player
-                }
+                Some(
+                    "player" | "player-pause" | "player-full" | "player-drawer" | "player-zap" | "player-reserve"
+                    | "search",
+                ) => ActiveView::Player,
                 _ if home_cfg.start_on_home || selected_channel_id.is_none() => ActiveView::Home,
                 _ => ActiveView::Player,
             },
@@ -122,6 +123,7 @@ impl IptiviApp {
             channels_scroll_handle: UniformListScrollHandle::new(),
             hover_channel: None,
             dev_pause_at: None,
+            dev_zap_at: None,
             inspected_epg: None,
             osd_visible: false,
             drawer_open: false,
@@ -129,6 +131,7 @@ impl IptiviApp {
             was_fullscreen: false,
             osd_hide_at_ts: None,
             last_osd_mouse_at: std::time::Instant::now() - Duration::from_secs(10),
+            last_key_at: std::time::Instant::now() - Duration::from_secs(10),
             last_buffering: false,
             last_reconnecting: false,
             fullscreen: false,
@@ -369,6 +372,9 @@ impl IptiviApp {
                 app.rebuild_filtered_cache();
                 app.trigger_auto_osd(3600);
             }
+            if init_view == Some("player-zap") || std::env::var("IPTIVI_ZAP").is_ok() {
+                app.dev_zap_at = Some(std::time::Instant::now() + Duration::from_secs(8));
+            }
             if init_view == Some("player-pause") {
                 app.dev_pause_at = Some(std::time::Instant::now() + Duration::from_secs(8));
             }
@@ -402,6 +408,10 @@ impl IptiviApp {
                         }
                         _ => false,
                     };
+                    if app.dev_zap_at.is_some_and(|t| std::time::Instant::now() >= t) {
+                        app.dev_zap_at = None;
+                        app.step_channel(1);
+                    }
                     if app.dev_pause_at.is_some_and(|t| std::time::Instant::now() >= t) {
                         app.dev_pause_at = None;
                         app.toggle_pause();

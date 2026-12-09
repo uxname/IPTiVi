@@ -217,6 +217,7 @@ fn main() {
                 "player-pause" => Some("player-pause"),
                 "player-full" => Some("player-full"),
                 "player-drawer" => Some("player-drawer"),
+                "player-zap" => Some("player-zap"),
                 // IPTIVI_SEARCH=<text> [IPTIVI_SEARCH_SCOPE=group]: the channel list with a query typed.
                 "search" => Some("search"),
                 // IPTIVI_RESERVE_STATE=fill|run|offer chooses what the reserve screen shows.

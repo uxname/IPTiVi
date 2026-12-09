@@ -12,6 +12,7 @@ impl IptiviApp {
     }
 
     pub(super) fn handle_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.last_key_at = std::time::Instant::now();
         // Text input handling when an input field is focused
         if self.focused_input != FocusedInput::None {
             let key = event.keystroke.key.as_str();

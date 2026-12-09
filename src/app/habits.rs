@@ -319,6 +319,18 @@ impl IptiviApp {
     /// Every tick: a held panel keeps its fading time in the future (and with "Не прятать панель" it is
     /// always up). True when the screen must be redrawn.
     pub(super) fn keep_panel_alive(&mut self) -> bool {
+        if let Some(m) = &self.mpv {
+            m.set_blur_enabled(!self.reduce_motion);
+        }
+        let active = self.last_osd_mouse_at.elapsed() < Duration::from_secs(4)
+            || self.last_key_at.elapsed() < Duration::from_secs(4);
+        if self.osd_visible
+            && active
+            && self.active_view == ActiveView::Player
+            && let Some(m) = &self.mpv
+        {
+            m.refresh_blur_snapshot(); // the blurred picture for the next switch is made while the controls are up
+        }
         let soon = Self::now_ts() + OSD_MIN_SECS;
         if self.active_view == ActiveView::Player {
             self.osd_hide_at_ts = released_deadline(self.osd_hide_at_ts, self.panel_held(), soon);
