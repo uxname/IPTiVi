@@ -69,6 +69,10 @@ fn main() {
         for hwdec in ["auto-copy", "no"] {
             match player::MpvEngine::new(None, hwdec, 64) {
                 Ok(engine) => {
+                    if let Err(e) = engine.check_hwdec_option() {
+                        eprintln!("decoder option FAILED (hwdec={hwdec}): {e}");
+                        std::process::exit(1);
+                    }
                     println!("player init ok (hwdec={hwdec})");
                     // Not an error: an old libmpv without them just keeps the small buffer.
                     let missing = engine.missing_reserve_options();

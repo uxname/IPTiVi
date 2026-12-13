@@ -45,6 +45,11 @@ L=/usr/lib/x86_64-linux-gnu
 mkdir -p $A/usr/lib/spa-0.2 $A/usr/lib/pipewire-0.3
 cp -a $L/spa-0.2/support $L/spa-0.2/audioconvert $L/spa-0.2/control $A/usr/lib/spa-0.2/
 cp -a $L/pipewire-0.3/. $A/usr/lib/pipewire-0.3/
+# libva: drivers on the system are built for the system's libva and refuse to start under an older loader
+# ("has no function __vaDriverInit_1_0": Debian 13 drivers under our 2.17, measured). So the bundled copy
+# lives apart and AppRun uses it only when the system has no libva of its own.
+mkdir -p $A/usr/lib-va
+mv $A/usr/lib/libva*.so* $A/usr/lib-va/
 rm -f $A/AppRun
 cat > $A/AppRun <<'EOF'
 #!/bin/sh
@@ -53,18 +58,24 @@ HERE="$(dirname "$(readlink -f "$0")")"
 export IPTIVI_APPDIR="$HERE" IPTIVI_ORIG_LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
 # No trailing colon: an empty element would make the loader search the current directory.
 export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# Whole set from the system, or whole set from the bundle: a mix of two versions does not work.
+SYS_VA=$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null | grep -c -E '^[[:space:]]*libva(-drm|-x11|-wayland)?\.so\.2 ')
+[ "$SYS_VA" -ge 4 ] || LD_LIBRARY_PATH="$LD_LIBRARY_PATH:$HERE/usr/lib-va"
 export SPA_PLUGIN_DIR="$HERE/usr/lib/spa-0.2" PIPEWIRE_MODULE_DIR="$HERE/usr/lib/pipewire-0.3"
 exec "$HERE/usr/bin/iptivi" "$@"
 EOF
 chmod +x $A/AppRun
 
+# The bundled libva must sit only where AppRun looks for it as the fallback, never in the main folder.
+[ -f $A/usr/lib-va/libva.so.2 ] && ! ls $A/usr/lib/libva*.so* >/dev/null 2>&1 || { echo "libva is in the wrong place" >&2; exit 1; }
+
 echo "== self-test of the player (libmpv accepts our options)"
 $A/AppRun --selftest-player
 
 echo "== system libraries still needed (not bundled):"
-for f in $A/usr/bin/iptivi $A/usr/lib/*.so*; do LD_LIBRARY_PATH=$A/usr/lib ldd "$f" 2>/dev/null; done \
+for f in $A/usr/bin/iptivi $A/usr/lib/*.so*; do LD_LIBRARY_PATH=$A/usr/lib:$A/usr/lib-va ldd "$f" 2>/dev/null; done \
   | awk '/=>/ && $3 !~ /^\/tmp/ {print $1}' | sort -u
-echo "== missing:"; LD_LIBRARY_PATH=$A/usr/lib ldd $A/usr/bin/iptivi | grep "not found" || echo none
+echo "== missing:"; LD_LIBRARY_PATH=$A/usr/lib:$A/usr/lib-va ldd $A/usr/bin/iptivi | grep "not found" || echo none
 
 mkdir -p /out
 # The last working release is kept (one generation) in /out/previous until the new one exists.

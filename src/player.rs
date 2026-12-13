@@ -329,6 +329,7 @@ pub struct MpvEngine {
     /// Buffering for live channels: the saved choice, put back after pauses and channel changes.
     profile: Arc<std::sync::Mutex<Profile>>,
     baseline: Baseline,
+    copy_fallback: decode::CopyFallback,
 }
 
 impl MpvEngine {
@@ -342,16 +343,17 @@ impl MpvEngine {
 
         // "auto-copy" tries NVIDIA CUDA first and fails on many streams (errors and broken first
         // frames on every channel switch, measured). VAAPI first works on Intel/AMD and most boards;
-        // the rest of the list is the old behaviour.
+        // the rest of the list is the old behaviour. Plain `vaapi` goes before `vaapi-copy` (see decode.rs).
         // Only known values reach libmpv (the setting lives in a file anyone with the account can edit).
         let hwdec = if matches!(hwdec, "auto-copy" | "no" | "auto-safe" | "auto") {
             hwdec
         } else {
             "auto-copy"
         };
+        decode::log_video_window(wid.is_some());
         let low_mem = hwdec == "no";
         let hwdec_opt = if hwdec == "auto-copy" {
-            "vaapi-copy,nvdec-copy,auto-copy".to_string()
+            "vaapi,vaapi-copy,nvdec-copy,auto-copy".to_string()
         } else {
             hwdec.to_string()
         };
@@ -369,9 +371,14 @@ impl MpvEngine {
                 // (measured: ~220 MB less); `x11` is the fallback when GL cannot start.
                 init.set_option("vo", "gpu,x11")?;
                 init.set_option("gpu-api", "opengl")?;
+                // Inside our window the picture must go through X11: mpv's auto choice puts the Wayland
+                // context first, which ignores `wid` and opens a separate window (found on KDE Wayland).
+                if wid.is_some() {
+                    init.set_option("gpu-context", "x11egl")?;
+                }
             }
             // Only real errors reach the console (providers send harmless "not rfc8216" warnings).
-            init.set_option("msg-level", "all=error")?;
+            decode::set_message_level(&init)?;
             init.set_option("osc", "no")?;
             init.set_option("osd-level", 0i64)?;
             // Newer options may be missing in an older libmpv (the AppImage carries Debian 12's 0.35,
@@ -419,6 +426,7 @@ impl MpvEngine {
             Ok(())
         })
         .map_err(|e| format!("Failed to initialize libmpv: {e}"))?;
+        decode::limit_hwdec_for_old_mpv(&mpv, &hwdec_opt);
         let baseline = Baseline {
             cache_secs: mpv.get_property("cache-secs").ok(),
             readahead_secs: mpv.get_property("demuxer-readahead-secs").ok(),
@@ -436,6 +444,7 @@ impl MpvEngine {
             pause_cap_bytes: Arc::new(AtomicU64::new(0)),
             profile: Arc::new(std::sync::Mutex::new(Profile::Normal)),
             baseline,
+            copy_fallback: decode::CopyFallback::new(hwdec != "no"),
         })
     }
 
@@ -452,6 +461,7 @@ impl MpvEngine {
         let profile = Arc::clone(&self.profile);
         let baseline = self.baseline;
         let timeshift_mb = self.timeshift_max_mb;
+        let copy_fallback = self.copy_fallback.clone();
         reconnecting_flag.store(false, Ordering::SeqCst);
 
         thread::spawn(move || {
@@ -536,6 +546,7 @@ impl MpvEngine {
                         let w: i64 = mpv.get_property("video-params/w").unwrap_or(0);
                         let h: i64 = mpv.get_property("video-params/h").unwrap_or(0);
                         crate::logger::log_info(&format!("Playing: vo={vo} hwdec={hw} {w}x{h}"));
+                        copy_fallback.try_now(&mpv, &hw);
                     }
                 }
             }
@@ -994,7 +1005,9 @@ mod tests {
 }
 
 mod blur;
+mod decode;
 pub use blur::clean_blur_files;
+pub use decode::{low_memory, slow_picture_hint};
 #[cfg(test)]
 mod measure;
 #[cfg(test)]

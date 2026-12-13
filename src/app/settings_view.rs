@@ -42,6 +42,10 @@ impl IptiviApp {
         let weak = self.hwdec_mode == "no";
         // Many thrown-away frames on the channel now playing: the computer does not keep up.
         let stutters = !weak && self.mpv.as_ref().is_some_and(|m| m.dropped_frames() > 100);
+        let slow_hint = self.mpv.as_ref().filter(|_| stutters).map(|m| {
+            let (codec, decoder) = m.decode_info();
+            crate::player::slow_picture_hint(&codec, &decoder, crate::player::low_memory())
+        });
         let shown_groups = self
             .cached_groups
             .iter()
@@ -80,15 +84,15 @@ impl IptiviApp {
                             }))),
                     )
                     .child(div().text_base().text_color(rgb(HINT)).child(
-                        "Если видео дёргается или тормозит, выберите «Полегче для старого компьютера»: IPTiVi будет меньше нагружать память.",
+                        "«Полегче для старого компьютера» экономит память: нужно, если её меньше 3 ГБ. Зато видео тогда считает процессор, а не видеокарта, поэтому на обычном компьютере с хорошей видеокартой лучше оставить «Как обычно».",
                     ))
-                    .when(stutters, |d| {
+                    .when_some(slow_hint, |d, text| {
                         d.child(
                             div()
                                 .text_lg()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(rgb(theme::WARN))
-                                .child("Сейчас картинка подтормаживает. Попробуйте «Полегче для старого компьютера»."),
+                                .child(format!("Сейчас картинка подтормаживает. {text}")),
                         )
                     }),
             )

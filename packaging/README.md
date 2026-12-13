@@ -18,7 +18,10 @@
 - **Не вложены** (берутся из системы, иначе не подойдёт к драйверу видеокарты): libGL, libGLX, libEGL, libOpenGL, libvulkan,
   libdrm, libgbm, libX11, libxcb (основная), libwayland, libxkbcommon, libfontconfig, libfreetype, libnvidia, libcuda.
   На телевизоре с графической оболочкой они уже есть; на «голом» сервере — нет.
-- Аппаратное декодирование: загрузчики libva/libvdpau вложены, драйверы (iHD, radeonsi и т. д.) берутся из системы.
+- Аппаратное декодирование: драйверы (iHD, i965, radeonsi и т. д.) берутся из системы. Загрузчик libva — тоже системный:
+  драйверы новых систем (Debian 13 и новее) не запускаются под вложенной libva 2.17 («has no function __vaDriverInit_1_0»).
+  Вложенная копия лежит отдельно (`usr/lib-va`), и `AppRun` подключает её, только если в системе нет полного набора
+  libva, libva-drm, libva-x11, libva-wayland.
 
 ## Запуск
     chmod +x iptivi-*.AppImage && ./iptivi-*.AppImage
