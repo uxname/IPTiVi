@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-13
+
+### Fixed
+- Hardware video decoding now works in the AppImage. Before, the processor did all the work even where the video card
+  could help: the bundled libmpv 0.35 rejected the list of decoders, and the bundled libva 2.17 could not start
+  the drivers of newer systems. The system libva is used when there is one (the bundled copy is only the fallback),
+  and the decoder is chosen so that the picture stays in video memory. On an Intel Celeron J1800 a Full HD channel
+  went from 171% to 11% of processor time, and a 4K channel stopped dropping frames.
+- With the normal picture mode the video could open in a separate window on a Wayland desktop; it now stays inside the
+  program window.
+
+### Changed
+- The hint in the settings about a stuttering picture now names the cause (format the video card cannot speed up, or a
+  channel too heavy for the computer) and advises "Полегче для старого компьютера" only where memory is short:
+  that mode moves decoding to the processor.
+
+### Added
+- `IPTIVI_MPV_LOG=<file>` writes the decoder and video output messages of libmpv to a file (for bug reports; the file
+  can hold stream addresses). The program log now says whether the picture is inside our window.
+- `tools/measure/decode_bench.sh`: counts dropped frames for several decoder and video output choices.
+
 ## [0.4.1] - 2026-12-09
 
 ### Fixed
