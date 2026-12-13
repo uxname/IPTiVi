@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-13
+
+### Fixed
+- The picture no longer stops for a fraction of a second every second or so. The video output threw frames away that it
+  wrongly took for late (under XWayland the screen gives it no timing): 1 to 4 frames a second on a Celeron J1800.
+  Now late frames are shown late, and only the decoder skips frames it cannot keep up with. The settings hint about a
+  stuttering picture counts both kinds of lost frames.
+
+### Added
+- Diagnostics: `IPTIVI_MPV_STATS=1` writes mpv's frame counters to the program log every 2 seconds, and
+  `IPTIVI_MPV_OPTS="name=value;name=value"` sets extra libmpv options to try a setting without a new build.
+
 ## [0.5.0] - 2026-12-13
 
 ### Added
