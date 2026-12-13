@@ -14,6 +14,7 @@ mod phone_setup;
 mod player;
 mod report;
 mod reserve;
+mod screenlock;
 mod search;
 mod single_instance;
 mod textedit;

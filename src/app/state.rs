@@ -141,6 +141,7 @@ impl IptiviApp {
             bar_hovered: false,
             muted: settings.muted,
             volume: settings.volume as i64,
+            screen_lock: crate::screenlock::ScreenLock::new(),
             hwdec_mode: settings.hwdec,
             auto_refresh_hours: settings.auto_refresh_hours,
             reserve_minutes: settings.reserve_minutes,
@@ -401,6 +402,9 @@ impl IptiviApp {
                     let report_changed = app.poll_report();
                     app.maybe_run_maintenance();
                     app.track_watch();
+                    let on_air =
+                        app.active_view == ActiveView::Player && app.selected_channel_id.is_some() && !app.paused;
+                    app.screen_lock.set(on_air);
                     let delete_expired = match app.pending_delete {
                         Some((_, until)) if until < Self::now_ts() => {
                             app.commit_pending_delete();

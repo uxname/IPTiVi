@@ -161,6 +161,7 @@ pub struct IptiviApp {
     last_reconnecting: bool,
     fullscreen: bool,
     paused: bool,
+    screen_lock: crate::screenlock::ScreenLock,
     is_playing_archive: bool,
     hover_scrubber_frac: Option<f32>,
     /// The pointer is on the player bar: the panel does not fade.
