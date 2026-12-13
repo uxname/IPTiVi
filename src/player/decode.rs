@@ -110,6 +110,46 @@ pub(super) fn log_video_window(embedded: bool) {
     crate::logger::log_info(&format!("Video window: {place}"));
 }
 
+/// Diagnostics: `IPTIVI_MPV_OPTS="name=value;name=value"` sets extra libmpv options, to try a setting without a new build.
+pub(super) fn set_extra_options(init: &libmpv2::MpvInitializer) {
+    let Ok(list) = std::env::var("IPTIVI_MPV_OPTS") else {
+        return;
+    };
+    for pair in list.split(';').filter_map(|p| p.split_once('=')) {
+        let _ = init.set_option(pair.0.trim(), pair.1.trim());
+    }
+}
+
+/// Diagnostics: with `IPTIVI_MPV_STATS=1` the program log gets one line every 2 s with mpv's frame counters
+/// (thrown away, late, delayed, picture-to-sound shift), to find out why a picture stutters.
+pub(super) fn share_and_watch(mpv: Mpv) -> Arc<Mpv> {
+    let mpv = Arc::new(mpv);
+    if std::env::var_os("IPTIVI_MPV_STATS").is_some() {
+        let weak = Arc::downgrade(&mpv);
+        std::thread::spawn(move || {
+            while let Some(m) = weak.upgrade() {
+                let n = |k: &str| m.get_property::<i64>(k).unwrap_or(-1);
+                let f = |k: &str| m.get_property::<f64>(k).unwrap_or(f64::NAN);
+                let line = format!(
+                    "stats: dropped={} dec_dropped={} delayed={} mistimed={} avsync={:+.3} fps={:.1} display_fps={:.1} sync={}",
+                    n("frame-drop-count"),
+                    n("decoder-frame-drop-count"),
+                    n("vo-delayed-frame-count"),
+                    n("mistimed-frame-count"),
+                    f("avsync"),
+                    f("container-fps"),
+                    f("display-fps"),
+                    m.get_property::<String>("video-sync").unwrap_or_default(),
+                );
+                drop(m);
+                crate::logger::log_info(&line);
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+        });
+    }
+    mpv
+}
+
 /// True on a computer with under 2.5 GB of memory: the weak-computer mode is worth advising there.
 pub fn low_memory() -> bool {
     matches!(BufferTier::detect(), BufferTier::Small)

@@ -377,6 +377,10 @@ impl MpvEngine {
                     init.set_option("gpu-context", "x11egl")?;
                 }
             }
+            // The video output must never throw frames away: under XWayland it gets no timing from the screen
+            // and wrongly calls frames late (1-4 per second on a Celeron J1800). Late ones are shown late;
+            // frames the decoder cannot keep up with are still skipped there.
+            init.set_option("framedrop", "decoder")?;
             // Only real errors reach the console (providers send harmless "not rfc8216" warnings).
             decode::set_message_level(&init)?;
             init.set_option("osc", "no")?;
@@ -423,6 +427,7 @@ impl MpvEngine {
             if let Some(w) = wid {
                 init.set_option("wid", w)?;
             }
+            decode::set_extra_options(&init);
             Ok(())
         })
         .map_err(|e| format!("Failed to initialize libmpv: {e}"))?;
@@ -435,7 +440,7 @@ impl MpvEngine {
         silence_ffmpeg_console();
 
         Ok(Self {
-            mpv: Arc::new(mpv),
+            mpv: decode::share_and_watch(mpv),
             switch_generation: Arc::new(AtomicU64::new(0)),
             reconnect_enabled: Arc::new(AtomicBool::new(true)),
             is_reconnecting: Arc::new(AtomicBool::new(false)),
@@ -706,7 +711,8 @@ impl MpvEngine {
 
     /// Frames thrown away because the computer did not keep up (since the channel was opened).
     pub fn dropped_frames(&self) -> i64 {
-        self.mpv.get_property("frame-drop-count").unwrap_or(0)
+        let n = |k: &str| self.mpv.get_property::<i64>(k).unwrap_or(0);
+        n("frame-drop-count") + n("decoder-frame-drop-count")
     }
 
     pub fn set_volume(&self, vol: i64) {
