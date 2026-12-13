@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-13
+
+### Added
+- While a channel plays in the player (not paused), the screen no longer goes dark and does not lock: the program
+  asks the desktop over the session bus (`org.freedesktop.ScreenSaver` and `org.freedesktop.PowerManagement.Inhibit`,
+  understood by KDE, GNOME and XFCE). The request ends on pause, on leaving the player, and when the program closes
+  or crashes (the desktop drops it by itself).
+
 ## [0.4.2] - 2026-12-13
 
 ### Fixed
