@@ -8,3 +8,4 @@ Exec=iptivi
 Icon=iptivi
 Categories=AudioVideo;Video;TV;Player;
 Terminal=false
+StartupWMClass=iptivi

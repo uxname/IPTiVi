@@ -260,6 +260,8 @@ fn main() {
                     title: Some("TV".into()),
                     ..Default::default()
                 }),
+                // The window class: desktops match the window to the launcher (and its icon) by it.
+                app_id: Some("iptivi".into()),
                 window_bounds: Some(if size_given {
                     WindowBounds::Windowed(bounds)
                 } else {

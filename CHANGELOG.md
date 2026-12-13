@@ -14,6 +14,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   the drivers of newer systems. The system libva is used when there is one (the bundled copy is only the fallback),
   and the decoder is chosen so that the picture stays in video memory. On an Intel Celeron J1800 a Full HD channel
   went from 171% to 11% of processor time, and a 4K channel stopped dropping frames.
+- The window had no class and no icon for the desktop, so the task bar showed a plain icon. It now has the class
+  `iptivi` (the launcher file names it in `StartupWMClass`).
 - With the normal picture mode the video could open in a separate window on a Wayland desktop; it now stays inside the
   program window.
 
