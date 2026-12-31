@@ -13,6 +13,14 @@ pub struct Database {
     conn: Connection,
 }
 
+/// What `Database::export_user_data` returns and the backup file holds.
+#[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct UserData {
+    pub sources: Vec<(String, String, String)>,
+    pub favorites: Vec<String>,
+    pub settings: Vec<(String, String)>,
+}
+
 /// Current database layout (PRAGMA user_version). Raise it when a release changes a table.
 const SCHEMA_VERSION: i64 = 1;
 
@@ -982,27 +990,53 @@ impl Database {
             .ok()
     }
 
-    /// Rewrites the file when most of it is free pages (after a catalog was deleted or the guide
-    /// shrank): SQLite never gives that space back by itself. Returns (size before, size after).
-    pub fn compact_if_wasteful(&self) -> Result<Option<(i64, i64)>, String> {
-        let q = |sql: &str| -> Result<i64, String> {
-            self.conn
-                .query_row(sql, [], |r| r.get(0))
-                .map_err(|e| format!("{sql}: {e}"))
+    /// Everything a person typed in (not the channels or the guide, a refresh brings those back):
+    /// (name, playlist address, guide address) of the lists, favorite channel addresses, settings.
+    pub fn export_user_data(&self) -> Result<UserData, String> {
+        let sources = self
+            .list_sources()?
+            .into_iter()
+            .map(|s| (s.name, s.m3u_location, s.xmltv_location))
+            .collect();
+        let col = |sql: &str| -> Result<Vec<String>, String> {
+            let mut st = self.conn.prepare(sql).map_err(|e| e.to_string())?;
+            let rows = st.query_map([], |r| r.get(0)).map_err(|e| e.to_string())?;
+            rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
         };
-        let (pages, free, size) = (
-            q("PRAGMA page_count")?,
-            q("PRAGMA freelist_count")?,
-            q("PRAGMA page_size")?,
-        );
-        if !crate::housekeeping::needs_compaction(pages, free, size) {
-            return Ok(None);
+        let favorites = col("SELECT channel_url FROM favorites ORDER BY rowid")?;
+        let mut st = self
+            .conn
+            .prepare("SELECT key, value FROM settings WHERE key NOT IN ('last_channel_id', 'db_recovered', 'active_catalog')")
+            .map_err(|e| e.to_string())?;
+        let settings = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .and_then(|rows| rows.collect::<Result<_, _>>())
+            .map_err(|e| e.to_string())?;
+        Ok(UserData {
+            sources,
+            favorites,
+            settings,
+        })
+    }
+
+    /// Puts saved user data into a database that has none (after it was damaged and replaced).
+    /// Lists get `updated_at = 0`, so the background refresh loads their channels at once.
+    pub fn import_user_data(&mut self, d: &UserData) -> Result<(), String> {
+        for (name, m3u, xml) in &d.sources {
+            self.upsert_source(name, m3u, xml, 0)?;
         }
-        self.conn
-            .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
-            .map_err(|e| format!("Compact failed: {e}"))?;
-        let after = q("PRAGMA page_count")?;
-        Ok(Some((pages * size, after * size)))
+        for url in &d.favorites {
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO favorites (channel_url) VALUES (?1)",
+                    params![url],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        for (k, v) in &d.settings {
+            self.save_setting(k, v)?;
+        }
+        Ok(())
     }
 
     pub fn save_setting(&self, key: &str, value: &str) -> Result<(), String> {

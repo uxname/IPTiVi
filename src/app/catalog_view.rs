@@ -102,6 +102,11 @@ impl IptiviApp {
         }
         if let Some(id) = id_by_url(playing_url.as_deref(), &self.channels) {
             self.selected_channel_id = Some(id);
+            // The list may have given it a new number: the saved "last channel" must follow, or the next start
+            // would open another channel.
+            if let Ok(guard) = self.db.lock() {
+                let _ = guard.save_setting("last_channel_id", &id.to_string());
+            }
         }
         if let Some(id) = id_by_url(prev_url.as_deref(), &self.channels) {
             self.prev_channel_id = Some(id);

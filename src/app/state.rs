@@ -23,7 +23,6 @@ impl IptiviApp {
             let chs = guard.load_channels(active).unwrap_or_default();
             let hidden = guard.load_hidden_groups().unwrap_or_default();
             let st = guard.load_settings();
-            guard.prune_watch_log(Self::now_ts() - crate::home::KEEP_DAYS * 86_400);
             let cfg = home_view::HomeConfig::load(&guard);
             (chs, srcs, hidden, st, cfg, active)
         };
@@ -227,6 +226,7 @@ impl IptiviApp {
             caption_margins: (None, std::time::Instant::now() - Duration::from_secs(5)),
             window_active: true,
             offline: false,
+            care_note: None,
             net_probe: habits::new_probe(),
             last_net_check: std::time::Instant::now() - Duration::from_secs(60),
             settings_notice: None,

@@ -47,12 +47,6 @@ pub fn remove_stale_staging(db_path: &Path) -> u64 {
     if std::fs::remove_file(&p).is_ok() { size } else { 0 }
 }
 
-/// Worth rewriting the database file: more than half of it is free pages AND that is a lot of disk.
-pub fn needs_compaction(page_count: i64, free_pages: i64, page_size: i64) -> bool {
-    const MIN_WASTE_BYTES: i64 = 200 * 1024 * 1024;
-    page_count > 0 && free_pages * 2 > page_count && free_pages.saturating_mul(page_size) > MIN_WASTE_BYTES
-}
-
 /// Free bytes on the disk that holds `dir` (or its nearest existing parent). None when unknown.
 pub fn free_bytes(dir: &Path) -> Option<u64> {
     let mut p = dir;
@@ -150,15 +144,6 @@ mod tests {
         assert_eq!(remove_stale_staging(&db), 500);
         assert_eq!(remove_stale_staging(&db), 0);
         let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn compaction_needs_both_a_big_share_and_big_size() {
-        let mb = 1024 * 1024 / 4096; // pages per megabyte
-        assert!(!needs_compaction(1000 * mb, 100 * mb, 4096)); // 10 % free
-        assert!(!needs_compaction(300 * mb, 160 * mb, 4096)); // more than half, but only 160 MB
-        assert!(needs_compaction(600 * mb, 400 * mb, 4096));
-        assert!(!needs_compaction(0, 0, 4096));
     }
 
     #[test]

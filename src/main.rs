@@ -1,4 +1,5 @@
 mod app;
+mod backup;
 mod catchup;
 mod db;
 mod extproc;
@@ -113,6 +114,15 @@ fn main() {
                 ));
                 let _ = db.save_setting("db_recovered", &name);
             }
+            let mut db = db;
+            if !is_cli_import {
+                let back = backup::restore_if_empty(&mut db, db_path.parent().unwrap_or(std::path::Path::new(".")));
+                if back > 0 {
+                    logger::log_info(&format!(
+                        "Lists, favorites and settings restored from the daily copy ({back} lists)"
+                    ));
+                }
+            }
             db
         }
         Err(e) => {
@@ -134,22 +144,19 @@ fn main() {
                 freed / (1024 * 1024)
             ));
         }
-        // Old guide entries are removed and a database file that is mostly free space is rewritten in the
-        // background (rare). Never on the main thread: the rewrite locks the file for minutes on a slow
-        // disk, and the window would not open until then.
-        let compact_path = db_path.clone();
+        // Old guide entries go and the daily copy is written in the background: both write to the database,
+        // and a write must never hold up the window on a slow disk. (The file is not shrunk by a rewrite at
+        // start any more: that locked it for minutes on a TV box, and freed space is reused by itself.)
+        let bg_path = db_path.clone();
         std::thread::spawn(move || {
-            if let Ok(db) = Database::open(&compact_path) {
+            if let Ok(db) = Database::open(&bg_path) {
                 db.cleanup_old_epg(startup_epg_cutoff()).ok();
-                match db.compact_if_wasteful() {
-                    Ok(Some((before, after))) => logger::log_info(&format!(
-                        "Database compacted: {} MB -> {} MB",
-                        before / (1024 * 1024),
-                        after / (1024 * 1024)
-                    )),
-                    Ok(None) => {}
-                    Err(e) => logger::log_warn(&e),
-                }
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                db.prune_watch_log(now - crate::home::KEEP_DAYS * 86_400);
+                backup::write_if_due(&db, bg_path.parent().unwrap_or(std::path::Path::new(".")));
             }
         });
     }

@@ -184,11 +184,38 @@ impl IptiviApp {
         false
     }
 
+    /// Checked once a minute. The words say what to do, in the order of what matters most.
+    pub(super) fn refresh_care_note(&mut self, now: i64) {
+        const LOW_DISK: u64 = 2 * 1024 * 1024 * 1024;
+        let dir = dirs::data_local_dir().unwrap_or_default().join("iptivi");
+        let newest = self.sources.iter().map(|s| s.updated_at).max().unwrap_or(0);
+        self.care_note = if self.mpv.is_none() {
+            Some("Видео не запустилось. Закройте программу и откройте снова".to_string())
+        } else if crate::housekeeping::free_bytes(&dir).is_some_and(|f| f < LOW_DISK) {
+            Some(
+                "Мало места на диске: удалите ненужные файлы, иначе пауза и обновления перестанут работать".to_string(),
+            )
+        } else if self.auto_refresh_hours > 0 && newest > 0 && now - newest > 3 * 86_400 {
+            Some(format!(
+                "Список каналов не обновлялся уже {} дн. Проверьте интернет и ссылку в настройках",
+                (now - newest) / 86_400
+            ))
+        } else {
+            None
+        };
+    }
+
     /// One calm strip at the bottom of the screens without video; on the player the bottom line says it.
     pub(super) fn offline_bar(&self) -> Option<gpui::AnyElement> {
-        if !self.offline || matches!(self.active_view, ActiveView::Player | ActiveView::EpgGrid) {
+        if matches!(self.active_view, ActiveView::Player | ActiveView::EpgGrid) {
             return None;
         }
+        // No internet is the bigger trouble: it is shown first; the care note takes the strip otherwise.
+        let note = if self.offline {
+            "Нет интернета. Программа сама повторит, как только связь появится".to_string()
+        } else {
+            self.care_note.clone()?
+        };
         Some(
             div()
                 .absolute()
@@ -209,13 +236,15 @@ impl IptiviApp {
                         .bg(rgb(theme::RAISED))
                         .border_1()
                         .border_color(rgb(theme::PAUSE))
-                        .child(self.spinner("offline-spinner", 20.0, rgb(theme::PAUSE)))
+                        .when(self.offline, |d| {
+                            d.child(self.spinner("offline-spinner", 20.0, rgb(theme::PAUSE)))
+                        })
                         .child(
                             div()
                                 .text_lg()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(rgb(theme::PAUSE))
-                                .child("Нет интернета. Программа сама повторит, как только связь появится"),
+                                .child(note),
                         ),
                 )
                 .into_any_element(),

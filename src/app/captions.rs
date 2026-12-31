@@ -34,6 +34,9 @@ impl IptiviApp {
                 true,
             );
         }
+        if let Some(note) = &self.care_note {
+            return (note.clone(), true);
+        }
         if let Some((text, warn)) = self.reserve_caption() {
             return (text, warn);
         }

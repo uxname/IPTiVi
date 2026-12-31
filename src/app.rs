@@ -290,6 +290,8 @@ pub struct IptiviApp {
     window_active: bool,
     /// The provider's server did not answer the last check: no internet.
     offline: bool,
+    /// Something the person should know and cannot fix in the player (old list, full disk, no video engine).
+    care_note: Option<String>,
     net_probe: Arc<AtomicU8>,
     last_net_check: std::time::Instant,
     /// A line in the settings screen: what went wrong or what is happening.

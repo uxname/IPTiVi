@@ -300,13 +300,16 @@ impl IptiviApp {
             return;
         }
         self.last_maintenance_ts = now;
+        self.refresh_care_note(now);
 
         if now - self.last_cleanup_ts >= 6 * 3600 && now > 7 * 86_400 {
             self.last_cleanup_ts = now;
             let db = Arc::clone(&self.db);
             std::thread::spawn(move || {
-                if let Ok(guard) = db.lock() {
-                    let _ = guard.cleanup_old_epg(now - 7 * 86_400);
+                // Own connection: the interface keeps the shared one free while old entries are deleted.
+                let own = db.lock().ok().and_then(|g| g.reopen().ok());
+                if let Some(own) = own {
+                    let _ = own.cleanup_old_epg(now - 7 * 86_400);
                 }
             });
         }

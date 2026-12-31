@@ -494,6 +494,7 @@ impl MpvEngine {
             // progress (some libmpv versions then show a frozen picture and report neither eof nor idle).
             let mut last_pos = -1.0f64;
             let mut still_polls = 0u32;
+            let mut frozen_polls = 0u32;
             loop {
                 if !sleep_while_current(2, &current_gen, generation) {
                     return;
@@ -518,8 +519,20 @@ impl MpvEngine {
                 } else {
                     still_polls = 0;
                 }
+                // A picture that stands still for 28 s without a pause is opened again (a provider that stops
+                // sending without closing the connection). The reserve has its own rule above.
+                if !paused && !in_reserve && (pos - last_pos).abs() < 0.05 {
+                    frozen_polls += 1;
+                } else {
+                    frozen_polls = 0;
+                }
                 last_pos = pos;
-                let lost = load_failed || idle_active || (eof && core_idle) || still_polls >= 3;
+                let frozen = frozen_polls >= 14;
+                if frozen {
+                    frozen_polls = 0;
+                    crate::logger::log_warn("Picture stood still for 28 s, opening the stream again");
+                }
+                let lost = load_failed || idle_active || (eof && core_idle) || still_polls >= 3 || frozen;
                 if !demuxer_done {
                     queued_next = false;
                 } else if !lost && !paused && !queued_next {
