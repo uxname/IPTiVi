@@ -6,6 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-31
+
+### Added
+- A daily copy of the lists, favorites and settings (`user-data.json`, next to the database, owner only). If the
+  database is damaged and replaced, the copy is put back at the next start and the channels load again by themselves.
+  An empty database never overwrites a good copy.
+- A picture that stands still for 28 seconds (not a pause) opens the stream again by itself.
+- Short notes on the screen when something needs the person: the list was not updated for 3 days, little room on the
+  disk (under 2 GB), the video engine did not start. They show on the screens without video and under the channel name.
+
+### Fixed
+- The database is no longer rewritten (`VACUUM`) at start: on a slow disk it locked the file for minutes.
+  Writes at start (old guide entries, old viewing history) run in the background, the six-hourly cleanup uses its own
+  connection, and the interface never waits for them.
+- After a list refresh renumbered the channels, the next start could open another channel: the saved "last channel"
+  now follows the new number.
+
 ## [0.5.2] - 2026-12-31
 
 ### Fixed
