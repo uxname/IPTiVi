@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-31
+
+### Security
+- The D-Bus library `zbus` is updated (RUSTSEC-2026-0724 and RUSTSEC-2026-0740: one message could cut the program off from
+  D-Bus or use up its memory). It is used for the screen lock and by the interface library.
+
 ## [0.6.0] - 2026-12-31
 
 ### Added
