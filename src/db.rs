@@ -1123,7 +1123,7 @@ mod tests {
 
         let xml = |ch: &str| {
             format!(
-                r#"<tv><programme start="20261207100000 +0000" stop="20261207110000 +0000" channel="{ch}"><title>X</title></programme></tv>"#
+                r#"<tv><programme start="20991207100000 +0000" stop="20991207110000 +0000" channel="{ch}"><title>X</title></programme></tv>"#
             )
         };
         db.import_xmltv_atomic(a, Cursor::new(xml("a1"))).unwrap();

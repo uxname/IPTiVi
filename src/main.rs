@@ -134,10 +134,13 @@ fn main() {
                 freed / (1024 * 1024)
             ));
         }
-        // A database file that is mostly free space is rewritten in the background (rare).
+        // Old guide entries are removed and a database file that is mostly free space is rewritten in the
+        // background (rare). Never on the main thread: the rewrite locks the file for minutes on a slow
+        // disk, and the window would not open until then.
         let compact_path = db_path.clone();
         std::thread::spawn(move || {
             if let Ok(db) = Database::open(&compact_path) {
+                db.cleanup_old_epg(startup_epg_cutoff()).ok();
                 match db.compact_if_wasteful() {
                     Ok(Some((before, after))) => logger::log_info(&format!(
                         "Database compacted: {} MB -> {} MB",
@@ -151,13 +154,13 @@ fn main() {
         });
     }
 
-    // Auto-cleanup EPG entries older than 7 days on startup
     let now_ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    if now_ts > 7 * 86_400 {
-        let _ = db.cleanup_old_epg(now_ts - 7 * 86_400);
+    // The import tool has no window to keep responsive: clean up right here.
+    if is_cli_import {
+        let _ = db.cleanup_old_epg(startup_epg_cutoff());
     }
 
     if is_cli_import {
@@ -285,4 +288,13 @@ fn main() {
         .expect("Failed to open main window");
         cx.activate(true);
     });
+}
+
+/// EPG entries older than 7 days go at startup (a clock before 1970-01-08 removes nothing).
+fn startup_epg_cutoff() -> i64 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    if now > 7 * 86_400 { now - 7 * 86_400 } else { i64::MIN }
 }
